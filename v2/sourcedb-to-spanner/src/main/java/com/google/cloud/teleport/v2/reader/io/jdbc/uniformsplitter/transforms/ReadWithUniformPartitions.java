@@ -117,10 +117,26 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
 
   @Memoized
   long maxSplitStages() {
-    return tableSplitSpecifications().stream()
+    return columnRangeSplitSpecifications().stream()
         .mapToLong(TableSplitSpecification::splitStagesCount)
         .max()
         .orElse(0L);
+  }
+
+  /** Tables split by column ranges (the default strategy). */
+  @Memoized
+  ImmutableList<TableSplitSpecification> columnRangeSplitSpecifications() {
+    return tableSplitSpecifications().stream()
+        .filter(spec -> !spec.isPhysicalChunk())
+        .collect(ImmutableList.toImmutableList());
+  }
+
+  /** Tables read by physical chunks, planned once from their layout. */
+  @Memoized
+  ImmutableList<TableSplitSpecification> physicalChunkSplitSpecifications() {
+    return tableSplitSpecifications().stream()
+        .filter(TableSplitSpecification::isPhysicalChunk)
+        .collect(ImmutableList.toImmutableList());
   }
 
   /**
@@ -178,11 +194,79 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
   /**
    * Orchestrates the multi-table partitioning and reading process.
    *
+   * <p>Tables split by column ranges go through the iterative splitting described above. Tables
+   * read by physical chunks skip it: each is planned once from its layout by {@link
+   * PlanPhysicalChunksDoFn}, and its chunks join the column ranges just before the final reshuffle.
+   * A job with no physical chunk tables builds the same graph as before.
+   *
    * @param input the starting point for the pipeline.
    * @return a {@link PCollection} containing the data read from all configured tables.
    */
   @Override
   public PCollection<T> expand(PBegin input) {
+    PCollectionList<Range> rangesToReadList = PCollectionList.empty(input.getPipeline());
+    if (!columnRangeSplitSpecifications().isEmpty()) {
+      rangesToReadList = rangesToReadList.and(splitColumnRanges(input));
+    }
+    if (!physicalChunkSplitSpecifications().isEmpty()) {
+      rangesToReadList = rangesToReadList.and(planPhysicalChunks(input));
+    }
+    PCollection<Range> rangesToRead =
+        (rangesToReadList.size() == 1)
+            ? rangesToReadList.get(0)
+            : rangesToReadList.apply(
+                getTransformName("FlattenRangesToRead", null, null), Flatten.pCollections());
+
+    PreparedStatementSetter<Range> rangePrepareator =
+        new RangePreparedStatementSetter(tableSplitSpecifications());
+
+    // Final Read operation
+    // We reshuffle before the read to ensure that ranges from thousands of tables
+    // are distributed across all available workers, preventing any single worker
+    // from becoming a bottleneck.
+    return rangesToRead
+        .apply(
+            getTransformName("ReshuffleFinal", null, null),
+            Reshuffle.<Range>viaRandomKey().withNumBuckets(dbParallelizationForReads()))
+        .apply(
+            getTransformName("RangeRead", null, null),
+            buildMultiTableRead(
+                MultiTableReadAll.builder(),
+                tableSplitSpecifications(),
+                tableReadSpecifications(),
+                dbAdapter(),
+                rangePrepareator,
+                dataSourceProvider()));
+  }
+
+  /**
+   * Plans the physical chunks of every table read by physical chunks. Planning waits on the same
+   * signal as the column range splitting, and tables are spread across workers.
+   */
+  private PCollection<Range> planPhysicalChunks(PBegin input) {
+    ImmutableList<TableIdentifier> tables =
+        physicalChunkSplitSpecifications().stream()
+            .map(TableSplitSpecification::tableIdentifier)
+            .collect(ImmutableList.toImmutableList());
+    return wait(
+            input.apply(getTransformName("PhysicalChunkTables", null, null), Create.of(tables)),
+            "PhysicalChunkTables")
+        .apply(
+            getTransformName("ReshuffleToPlanPhysicalChunks", null, null),
+            Reshuffle.<TableIdentifier>viaRandomKey()
+                .withNumBuckets(dbParallelizationForSplitProcess()))
+        .apply(
+            getTransformName("PlanPhysicalChunks", null, null),
+            ParDo.of(
+                new PlanPhysicalChunksDoFn(
+                    dataSourceProvider(), dbAdapter(), physicalChunkSplitSpecifications())));
+  }
+
+  /**
+   * Splits the tables that use column ranges: initial split, iterative count and split stages, and
+   * merge. Returns the final ranges, ready to read.
+   */
+  private PCollection<Range> splitColumnRanges(PBegin input) {
     PCollectionView<Map<CollationReference, CollationMapper>> collationMapperView =
         getCollationMapperView(input);
     BoundaryTypeMapper typeMapper =
@@ -208,7 +292,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
 
       RangeClassifierDoFn classifierFn =
           RangeClassifierDoFn.builder()
-              .setTableSplitSpecifications(tableSplitSpecifications())
+              .setTableSplitSpecifications(columnRangeSplitSpecifications())
               .setAutoAdjustMaxPartitions(autoAdjustMaxPartitions())
               .setStageIdx(i)
               .build();
@@ -217,7 +301,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
           RangeCountTransform.builder()
               .setDataSourceProvider(dataSourceProvider())
               .setDbAdapter(dbAdapter())
-              .setTableSplitSpecifications(tableSplitSpecifications())
+              .setTableSplitSpecifications(columnRangeSplitSpecifications())
               .setBoundaryTypeMapper(typeMapper)
               .setTimeoutMillis(countQueryTimeoutMillis())
               .build();
@@ -227,7 +311,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
               .setDataSourceProvider(dataSourceProvider())
               .setBoundaryTypeMapper(typeMapper)
               .setDbAdapter(dbAdapter())
-              .setTableSplitSpecifications(tableSplitSpecifications())
+              .setTableSplitSpecifications(columnRangeSplitSpecifications())
               .build();
 
       PCollectionTuple classifiedRanges =
@@ -294,47 +378,26 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
             getTransformName("MergeRanges", null, null),
             ParDo.of(
                 MergeRangesDoFn.builder()
-                    .setTableSplitSpecifications(tableSplitSpecifications())
+                    .setTableSplitSpecifications(columnRangeSplitSpecifications())
                     .setAutoAdjustMaxPartitions(autoAdjustMaxPartitions())
                     .build()));
 
-    // 2. Apply optional "peek" operation for testing/debugging.
+    // 2. Apply optional "peek" operation for testing/debugging. Only column ranges are peeked:
+    // physical chunk addresses are not keys of the destination table.
     PCollection<?> peekSignal = peekRanges(mergedRanges);
 
     // 3. Prepare for read: Wait for peek, Un-Key, and Unflatten.
     // We wait for the peek operation (e.g. spanner split point creation) to finish
     // before starting the massive parallel read.
-    PCollection<Range> rangesToRead =
-        mergedRanges
-            .apply(
-                getTransformName("WaitOn", null, null),
-                Wait.on(peekSignal)) // Wait for the peek operation to finish
-            .apply(getTransformName("UnKeyRanges", null, null), ParDo.of(new UnKeyRangesDoFn()))
-            .apply(
-                getTransformName("UnflattenRangesForRead", null, null),
-                ParDo.of(new UnflattenRangesDoFn())
-                    .withSideInputs(typeMapper.getCollationMapperView()));
-
-    PreparedStatementSetter<Range> rangePrepareator =
-        new RangePreparedStatementSetter(tableSplitSpecifications());
-
-    // 4. Final Read operation
-    // We reshuffle before the read to ensure that ranges from thousands of tables
-    // are distributed across all available workers, preventing any single worker
-    // from becoming a bottleneck.
-    return rangesToRead
+    return mergedRanges
         .apply(
-            getTransformName("ReshuffleFinal", null, null),
-            Reshuffle.<Range>viaRandomKey().withNumBuckets(dbParallelizationForReads()))
+            getTransformName("WaitOn", null, null),
+            Wait.on(peekSignal)) // Wait for the peek operation to finish
+        .apply(getTransformName("UnKeyRanges", null, null), ParDo.of(new UnKeyRangesDoFn()))
         .apply(
-            getTransformName("RangeRead", null, null),
-            buildMultiTableRead(
-                MultiTableReadAll.builder(),
-                tableSplitSpecifications(),
-                tableReadSpecifications(),
-                dbAdapter(),
-                rangePrepareator,
-                dataSourceProvider()));
+            getTransformName("UnflattenRangesForRead", null, null),
+            ParDo.of(new UnflattenRangesDoFn())
+                .withSideInputs(typeMapper.getCollationMapperView()));
   }
 
   @VisibleForTesting
@@ -406,7 +469,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
   private PCollectionView<Map<CollationReference, CollationMapper>> getCollationMapperView(
       PBegin input) {
     ImmutableList<CollationReference> collationReferences =
-        getCollationReferences(this.tableSplitSpecifications());
+        getCollationReferences(this.columnRangeSplitSpecifications());
     return input.apply(
         getTransformName("CollationMapper", null, null),
         CollationMapperTransform.builder()
@@ -445,12 +508,12 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
             .setBoundaryTypeMapper(typeMapper)
             .setDataSourceProvider(dataSourceProvider())
             .setDbAdapter(dbAdapter())
-            .setTableSplitSpecifications(tableSplitSpecifications())
+            .setTableSplitSpecifications(columnRangeSplitSpecifications())
             .build();
 
     PCollection<Range> initialRanges;
     ImmutableList<ColumnForBoundaryQuery> initialColumns =
-        tableSplitSpecifications().stream()
+        columnRangeSplitSpecifications().stream()
             .filter(spec -> spec.initialRange() == null)
             .map(
                 spec ->
@@ -475,7 +538,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
     }
 
     ImmutableList<Range> preConfiguredInitialRanges =
-        tableSplitSpecifications().stream()
+        columnRangeSplitSpecifications().stream()
             .filter(spec -> spec.initialRange() != null)
             .map(TableSplitSpecification::initialRange)
             .collect(ImmutableList.toImmutableList());
@@ -499,7 +562,7 @@ public abstract class ReadWithUniformPartitions<T> extends PTransform<PBegin, PC
             getTransformName("InitialRangeSplit", null, null),
             ParDo.of(
                     InitialSplitRangeDoFn.builder()
-                        .setTableSplitSpecifications(tableSplitSpecifications())
+                        .setTableSplitSpecifications(columnRangeSplitSpecifications())
                         .build())
                 .withSideInputs(typeMapper.getCollationMapperView()));
 

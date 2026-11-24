@@ -24,6 +24,8 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.cloud.teleport.v2.reader.auth.dbauth.LocalCredentialsProvider;
@@ -38,6 +40,9 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.iowrapper.config.SQLDialect;
 import com.google.cloud.teleport.v2.reader.io.jdbc.iowrapper.config.TableConfig;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.DataSourceProvider;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTarget;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableReadSpecification;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
@@ -60,9 +65,11 @@ import java.sql.SQLException;
 import java.util.stream.Collectors;
 import org.apache.beam.sdk.io.jdbc.JdbcIO;
 import org.apache.beam.sdk.transforms.PTransform;
+import org.apache.beam.sdk.util.FluentBackoff;
 import org.apache.beam.sdk.values.PBegin;
 import org.apache.beam.sdk.values.PCollection;
 import org.apache.commons.dbcp2.BasicDataSource;
+import org.joda.time.Duration;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -1396,6 +1403,150 @@ public class JdbcIoWrapperTest {
     assertThat(tableReferencesBuilder.build()).isEmpty();
     assertThat(splitSpecsBuilder.build()).isEmpty();
     assertThat(readSpecsBuilder.build()).isEmpty();
+  }
+
+  @Test
+  public void testAccumulateSpecs_physicalChunkTables() {
+    SourceSchemaReference schemaRef =
+        SourceSchemaReference.ofJdbc(JdbcSchemaReference.builder().setDbName("testDB").build());
+    JdbcIOWrapperConfig config =
+        builderWithMySqlDefaults()
+            .setSourceDbURL("jdbc:mysql://localhost/test")
+            .setDbAuth(
+                LocalCredentialsProvider.builder().setUserName("user").setPassword("pass").build())
+            .setJdbcDriverJars("")
+            .setJdbcDriverClassName("com.mysql.cj.jdbc.Driver")
+            .setSourceSchemaReference(schemaRef)
+            .build();
+    SourceColumnType colType = new SourceColumnType("INTEGER", new Long[] {}, null);
+    PartitionColumn idColumn =
+        PartitionColumn.builder()
+            .setColumnTypeName("dummy")
+            .setColumnName("ID")
+            .setColumnClass(Long.class)
+            .build();
+    SourceSchema.Builder sourceSchemaBuilder = SourceSchema.builder().setSchemaReference(schemaRef);
+    for (String table : ImmutableList.of("heap", "heapWithHint", "iot")) {
+      sourceSchemaBuilder.addTableSchema(
+          SourceTableSchema.builder(
+                  new UnifiedTypeMapper(new MySqlSrcToSpSourceConnector().getTypeMapping()))
+              .setTableName(table)
+              .setTableSchemaUUID("uuid-" + table)
+              .setEstimatedRowSize(100L)
+              .addSourceColumnNameToSourceColumnType("ID", colType)
+              .build());
+    }
+    PhysicalChunkTable heap =
+        PhysicalChunkTable.builder().setOwner("O").setTableName("heap").setApproxBytes(10L).build();
+    PhysicalChunkTable heapWithHint =
+        PhysicalChunkTable.builder().setOwner("O").setTableName("heapWithHint").build();
+
+    JdbcIoWrapper.PerSourceDiscovery discovery =
+        JdbcIoWrapper.PerSourceDiscovery.builder()
+            .setConfig(config)
+            .setDataSourceConfiguration(JdbcIO.DataSourceConfiguration.create("driver", "url"))
+            .setTableConfigs(
+                ImmutableList.of(
+                    TableConfig.builder("heap")
+                        .setDataSourceId(config.id())
+                        .setApproxRowCount(1000L)
+                        .withPartitionColum(idColumn)
+                        .build(),
+                    TableConfig.builder("heapWithHint")
+                        .setDataSourceId(config.id())
+                        .setApproxRowCount(1000L)
+                        .setMaxPartitions(64)
+                        .withPartitionColum(idColumn)
+                        .build(),
+                    TableConfig.builder("iot")
+                        .setDataSourceId(config.id())
+                        .setApproxRowCount(1000L)
+                        .withPartitionColum(idColumn)
+                        .build()))
+            .setSourceSchema(sourceSchemaBuilder.build())
+            .setPhysicalChunkTables(ImmutableMap.of("heap", heap, "heapWithHint", heapWithHint))
+            .build();
+    ImmutableList.Builder<TableSplitSpecification> splitSpecsBuilder = ImmutableList.builder();
+
+    JdbcIoWrapper.accumulateSpecs(
+        ImmutableList.of(discovery),
+        ImmutableList.builder(),
+        splitSpecsBuilder,
+        ImmutableMap.builder());
+
+    ImmutableList<TableSplitSpecification> splitSpecs = splitSpecsBuilder.build();
+    assertThat(splitSpecs).hasSize(3);
+    assertThat(splitSpecs.get(0).splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
+    assertThat(splitSpecs.get(0).physicalChunkTable()).isEqualTo(heap);
+    assertThat(splitSpecs.get(0).physicalChunkTarget().numPartitions()).isNull();
+    assertThat(splitSpecs.get(1).splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
+    assertThat(splitSpecs.get(1).physicalChunkTarget())
+        .isEqualTo(PhysicalChunkTarget.withNumPartitions(64L));
+    assertThat(splitSpecs.get(2).splitStrategy()).isEqualTo(SplitStrategy.COLUMN_RANGE);
+    assertThat(splitSpecs.get(2).physicalChunkTable()).isNull();
+  }
+
+  @Test
+  public void testDiscoverPhysicalChunkTables_returnsAdapterTables() throws Exception {
+    PhysicalChunkTable heap = PhysicalChunkTable.builder().setOwner("O").setTableName("t1").build();
+    when(mockDialectAdapter.discoverPhysicalChunkTables(any(), any(), any()))
+        .thenReturn(ImmutableMap.of("t1", heap));
+
+    assertThat(
+            JdbcIoWrapper.discoverPhysicalChunkTables(
+                physicalChunkDiscoveryConfig(), mockBasicDataSource, ImmutableList.of("t1", "t2")))
+        .containsExactly("t1", heap);
+  }
+
+  @Test
+  public void testDiscoverPhysicalChunkTables_retriesThenFallsBackToColumnRanges()
+      throws Exception {
+    PhysicalChunkTable heap = PhysicalChunkTable.builder().setOwner("O").setTableName("t1").build();
+    when(mockDialectAdapter.discoverPhysicalChunkTables(any(), any(), any()))
+        .thenThrow(new RetriableSchemaDiscoveryException(new SQLException("transient")))
+        .thenReturn(ImmutableMap.of("t1", heap));
+
+    // One retry succeeds.
+    assertThat(
+            JdbcIoWrapper.discoverPhysicalChunkTables(
+                physicalChunkDiscoveryConfig(), mockBasicDataSource, ImmutableList.of("t1")))
+        .containsExactly("t1", heap);
+
+    // Retries run out: all tables keep column ranges.
+    when(mockDialectAdapter.discoverPhysicalChunkTables(any(), any(), any()))
+        .thenThrow(new RetriableSchemaDiscoveryException(new SQLException("transient")));
+    assertThat(
+            JdbcIoWrapper.discoverPhysicalChunkTables(
+                physicalChunkDiscoveryConfig(), mockBasicDataSource, ImmutableList.of("t1")))
+        .isEmpty();
+    verify(mockDialectAdapter, times(4)).discoverPhysicalChunkTables(any(), any(), any());
+  }
+
+  @Test
+  public void testDiscoverPhysicalChunkTables_fatalErrorFailsTheJob() throws Exception {
+    when(mockDialectAdapter.discoverPhysicalChunkTables(any(), any(), any()))
+        .thenThrow(new SchemaDiscoveryException(new SQLException("grant SELECT on DBA_EXTENTS")));
+
+    assertThrows(
+        SchemaDiscoveryException.class,
+        () ->
+            JdbcIoWrapper.discoverPhysicalChunkTables(
+                physicalChunkDiscoveryConfig(), mockBasicDataSource, ImmutableList.of("t1")));
+  }
+
+  private JdbcIOWrapperConfig physicalChunkDiscoveryConfig() {
+    return builderWithMySqlDefaults()
+        .setSourceDbURL("jdbc:mysql://localhost/test")
+        .setDbAuth(
+            LocalCredentialsProvider.builder().setUserName("user").setPassword("pass").build())
+        .setJdbcDriverJars("")
+        .setJdbcDriverClassName("com.mysql.cj.jdbc.Driver")
+        .setSourceSchemaReference(
+            SourceSchemaReference.ofJdbc(JdbcSchemaReference.builder().setDbName("testDB").build()))
+        .setDialectAdapter(mockDialectAdapter)
+        .setSchemaDiscoveryBackOff(
+            FluentBackoff.DEFAULT.withMaxRetries(1).withInitialBackoff(Duration.millis(1)))
+        .build();
   }
 
   /**

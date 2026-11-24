@@ -19,6 +19,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter;
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter.MySqlVersion;
@@ -111,6 +112,48 @@ public class RangePreparedStatementSetterTest {
 
       stmtInsert.executeBatch();
     }
+  }
+
+  @Test
+  public void testSetParameters_physicalChunk() throws Exception {
+    TableIdentifier chunkTable =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("chunkTable").build();
+    TableSplitSpecification spec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(chunkTable)
+            .setPartitionColumns(
+                ImmutableList.of(
+                    PartitionColumn.builder()
+                        .setColumnTypeName("dummy")
+                        .setColumnName("col1")
+                        .setColumnClass(Integer.class)
+                        .build()))
+            .setApproxRowCount(1L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setPhysicalChunkTable(
+                PhysicalChunkTable.builder().setOwner("O").setTableName("chunkTable").build())
+            .build();
+    RangePreparedStatementSetter setter = new RangePreparedStatementSetter(ImmutableList.of(spec));
+
+    PreparedStatement middle = mock(PreparedStatement.class);
+    setter.setParameters(Range.forPhysicalChunk(chunkTable, "B", "D", 1), middle);
+    verify(middle).setString(1, "B");
+    verify(middle).setString(2, "D");
+    verifyNoMoreInteractions(middle);
+
+    PreparedStatement first = mock(PreparedStatement.class);
+    setter.setParameters(Range.forPhysicalChunk(chunkTable, null, "B", 0), first);
+    verify(first).setString(1, "B");
+    verifyNoMoreInteractions(first);
+
+    PreparedStatement last = mock(PreparedStatement.class);
+    setter.setParameters(Range.forPhysicalChunk(chunkTable, "D", null, 2), last);
+    verify(last).setString(1, "D");
+    verifyNoMoreInteractions(last);
+
+    PreparedStatement only = mock(PreparedStatement.class);
+    setter.setParameters(Range.forPhysicalChunk(chunkTable, null, null, 0), only);
+    verifyNoMoreInteractions(only);
   }
 
   @Test
