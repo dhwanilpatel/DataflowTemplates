@@ -18,6 +18,8 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.iowrapper;
 import com.google.auto.value.AutoValue;
 import com.google.cloud.teleport.v2.reader.io.IoWrapper;
 import com.google.cloud.teleport.v2.reader.io.datasource.DataSource;
+import com.google.cloud.teleport.v2.reader.io.exception.RetriableSchemaDiscoveryException;
+import com.google.cloud.teleport.v2.reader.io.exception.SchemaDiscoveryException;
 import com.google.cloud.teleport.v2.reader.io.exception.SuitableIndexNotFoundException;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.iowrapper.config.JdbcIOWrapperConfig;
@@ -27,7 +29,10 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.rowmapper.JdbcSourceRowMapper
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.DataSourceProvider;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.DataSourceProviderImpl;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableReadSpecification;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
@@ -60,6 +65,7 @@ import org.apache.beam.sdk.io.jdbc.JdbcIO.ReadWithPartitions;
 import org.apache.beam.sdk.transforms.PTransform;
 import org.apache.beam.sdk.transforms.SerializableFunction;
 import org.apache.beam.sdk.transforms.Wait.OnSignal;
+import org.apache.beam.sdk.util.BackOff;
 import org.apache.beam.sdk.values.KV;
 import org.apache.beam.sdk.values.PBegin;
 import org.apache.beam.sdk.values.PCollection;
@@ -184,6 +190,15 @@ public final class JdbcIoWrapper implements IoWrapper {
       perSourceDiscoveryBuilder.setDataSourceConfiguration(getDataSourceConfiguration(config));
       perSourceDiscoveryBuilder.setSourceSchema(sourceSchema);
       perSourceDiscoveryBuilder.setTableConfigs(tableConfigs);
+      if (config.readWithUniformPartitionsFeatureEnabled() && !tableConfigs.isEmpty()) {
+        perSourceDiscoveryBuilder.setPhysicalChunkTables(
+            discoverPhysicalChunkTables(
+                config,
+                dataSource,
+                tableConfigs.stream()
+                    .map(TableConfig::tableName)
+                    .collect(ImmutableList.toImmutableList())));
+      }
     } finally {
       try {
         dataSource.close();
@@ -192,6 +207,64 @@ public final class JdbcIoWrapper implements IoWrapper {
       }
     }
     return perSourceDiscoveryBuilder.build();
+  }
+
+  /**
+   * Asks the dialect adapter which tables can be read by physical chunks (row address ranges).
+   *
+   * <p>Retriable errors are retried with the same backoff as schema discovery. If retries run out,
+   * every table keeps primary key ranges and a warning is logged per table. A fatal {@link
+   * SchemaDiscoveryException} (for example the reader can't read the table layout) fails the job.
+   *
+   * @param config source configuration.
+   * @param dataSource data source for the discovery queries.
+   * @param tables tables to migrate.
+   * @return tables to read by physical chunks, keyed by table name.
+   */
+  @VisibleForTesting
+  protected static ImmutableMap<String, PhysicalChunkTable> discoverPhysicalChunkTables(
+      JdbcIOWrapperConfig config, javax.sql.DataSource dataSource, ImmutableList<String> tables) {
+    BackOff backoff = config.schemaDiscoveryBackOff().backoff();
+    while (true) {
+      try {
+        ImmutableMap<String, PhysicalChunkTable> physicalChunkTables =
+            config
+                .dialectAdapter()
+                .discoverPhysicalChunkTables(
+                    dataSource, config.sourceSchemaReference().jdbc(), tables);
+        if (physicalChunkTables == null) {
+          return ImmutableMap.of();
+        }
+        if (!physicalChunkTables.isEmpty()) {
+          LOG.info(
+              "Source {}: reading {} of {} tables by physical chunks: {}",
+              config.id(),
+              physicalChunkTables.size(),
+              tables.size(),
+              physicalChunkTables.keySet());
+        }
+        return physicalChunkTables;
+      } catch (RetriableSchemaDiscoveryException e) {
+        long nextBackOffMillis = backoff.nextBackOffMillis();
+        if (nextBackOffMillis == BackOff.STOP) {
+          for (String table : tables) {
+            LOG.warn(
+                "Source {}: could not check whether table {} can be read by physical chunks;"
+                    + " reading it by primary key ranges. Cause: {}",
+                config.id(),
+                table,
+                e.toString());
+          }
+          return ImmutableMap.of();
+        }
+        try {
+          Thread.sleep(nextBackOffMillis);
+        } catch (InterruptedException interruptedException) {
+          Thread.currentThread().interrupt();
+          return ImmutableMap.of();
+        }
+      }
+    }
   }
 
   /**
@@ -722,6 +795,19 @@ public final class JdbcIoWrapper implements IoWrapper {
               tableSplitSpecificationBuilder.setSplitStagesCount(
                   (long) config.splitStageCountHint());
         }
+        PhysicalChunkTable physicalChunkTable =
+            perSourceDiscovery.physicalChunkTables().get(tableConfig.tableName());
+        if (physicalChunkTable != null) {
+          tableSplitSpecificationBuilder =
+              tableSplitSpecificationBuilder
+                  .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+                  .setPhysicalChunkTable(physicalChunkTable)
+                  .setPhysicalChunkTarget(
+                      PhysicalChunkTarget.withNumPartitions(
+                          tableConfig.maxPartitions() == null
+                              ? null
+                              : (long) tableConfig.maxPartitions()));
+        }
         splitSpecsBuilder.add(tableSplitSpecificationBuilder.build());
 
         TableReadSpecification.Builder<SourceRow> tableReadSpecificationBuilder =
@@ -833,8 +919,15 @@ public final class JdbcIoWrapper implements IoWrapper {
 
     abstract SourceSchema sourceSchema();
 
+    /**
+     * Tables read by physical chunks, keyed by table name. Empty if the dialect doesn't support
+     * physical chunks.
+     */
+    abstract ImmutableMap<String, PhysicalChunkTable> physicalChunkTables();
+
     static Builder builder() {
-      return new AutoValue_JdbcIoWrapper_PerSourceDiscovery.Builder();
+      return new AutoValue_JdbcIoWrapper_PerSourceDiscovery.Builder()
+          .setPhysicalChunkTables(ImmutableMap.of());
     }
 
     /** Builder for {@link PerSourceDiscovery}. */
@@ -848,6 +941,9 @@ public final class JdbcIoWrapper implements IoWrapper {
       public abstract Builder setTableConfigs(ImmutableList<TableConfig> value);
 
       public abstract Builder setSourceSchema(SourceSchema value);
+
+      public abstract Builder setPhysicalChunkTables(
+          ImmutableMap<String, PhysicalChunkTable> value);
 
       public abstract PerSourceDiscovery build();
     }

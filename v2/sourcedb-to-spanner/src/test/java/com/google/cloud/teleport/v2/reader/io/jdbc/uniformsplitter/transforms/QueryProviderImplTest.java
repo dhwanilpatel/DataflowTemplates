@@ -18,14 +18,19 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.transforms;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTable;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.common.collect.ImmutableList;
@@ -35,6 +40,60 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.class)
 public class QueryProviderImplTest {
+
+  @Test
+  public void testGetQuery_physicalChunk() throws Exception {
+    TableIdentifier chunkTable =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("chunkTable").build();
+    UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
+    when(mockAdapter.getPhysicalChunkReadQuery(eq("chunkTable"), anyBoolean(), anyBoolean()))
+        .thenAnswer(
+            invocation ->
+                "READ start=" + invocation.getArgument(1) + " end=" + invocation.getArgument(2));
+    TableSplitSpecification spec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(chunkTable)
+            .setPartitionColumns(
+                ImmutableList.of(
+                    PartitionColumn.builder()
+                        .setColumnTypeName("dummy")
+                        .setColumnName("col1")
+                        .setColumnClass(Integer.class)
+                        .build()))
+            .setApproxRowCount(100L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setPhysicalChunkTable(
+                PhysicalChunkTable.builder().setOwner("O").setTableName("chunkTable").build())
+            .build();
+
+    QueryProviderImpl queryProvider =
+        QueryProviderImpl.builder()
+            .setTableSplitSpecifications(ImmutableList.of(spec), mockAdapter)
+            .build();
+
+    assertThat(queryProvider.getQuery(Range.forPhysicalChunk(chunkTable, null, null, 0)))
+        .isEqualTo("READ start=false end=false");
+    assertThat(queryProvider.getQuery(Range.forPhysicalChunk(chunkTable, null, "B", 0)))
+        .isEqualTo("READ start=false end=true");
+    assertThat(queryProvider.getQuery(Range.forPhysicalChunk(chunkTable, "B", "D", 1)))
+        .isEqualTo("READ start=true end=true");
+    assertThat(queryProvider.getQuery(Range.forPhysicalChunk(chunkTable, "D", null, 2)))
+        .isEqualTo("READ start=true end=false");
+    // The column range read query is not needed for chunked tables.
+    verify(mockAdapter, never()).getReadQuery(any(), any());
+    // A column range for a chunked table is a programming error.
+    Range columnRange =
+        Range.<Integer>builder()
+            .setColumnTypeName("dummy")
+            .setBoundarySplitter(BoundarySplitterFactory.create(Integer.class))
+            .setTableIdentifier(chunkTable)
+            .setColName("col1")
+            .setColClass(Integer.class)
+            .setStart(10)
+            .setEnd(25)
+            .build();
+    assertThrows(RuntimeException.class, () -> queryProvider.getQuery(columnRange));
+  }
 
   @Test
   public void testGetQuery_success() throws Exception {

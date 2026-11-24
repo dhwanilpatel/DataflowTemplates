@@ -39,17 +39,38 @@ public abstract class QueryProviderImpl implements QueryProvider<Range> {
 
   abstract ImmutableMap<TableIdentifier, String> queryMap();
 
+  /**
+   * Read queries of tables read by physical chunks. Each list holds 4 variants, indexed by {@link
+   * #physicalChunkQueryIndex(boolean, boolean)}, for chunks with or without a start and an end.
+   */
+  abstract ImmutableMap<TableIdentifier, ImmutableList<String>> physicalChunkQueryMap();
+
   @Override
   public String getQuery(Range element) throws Exception {
+    ImmutableList<String> physicalChunkQueries =
+        physicalChunkQueryMap().get(element.tableIdentifier());
+    if (physicalChunkQueries != null) {
+      if (!element.isPhysicalChunk()) {
+        logger.error("Got non-chunk Range {} for a table read by physical chunks", element);
+        throw new RuntimeException("Invalid Range");
+      }
+      return physicalChunkQueries.get(
+          physicalChunkQueryIndex(element.start() != null, element.end() != null));
+    }
     if (!queryMap().containsKey(element.tableIdentifier())) {
 
       logger.error(
           "Got Range {} for unknown tableIdentifier. Known Identifiers are {} and {}",
           element,
-          queryMap());
+          queryMap(),
+          physicalChunkQueryMap().keySet());
       throw new RuntimeException("Invalid Range");
     }
     return queryMap().get(element.tableIdentifier());
+  }
+
+  private static int physicalChunkQueryIndex(boolean hasStart, boolean hasEnd) {
+    return (hasStart ? 2 : 0) + (hasEnd ? 1 : 0);
   }
 
   public static Builder builder() {
@@ -60,13 +81,28 @@ public abstract class QueryProviderImpl implements QueryProvider<Range> {
   public abstract static class Builder {
     public abstract ImmutableMap.Builder<TableIdentifier, String> queryMapBuilder();
 
+    public abstract ImmutableMap.Builder<TableIdentifier, ImmutableList<String>>
+        physicalChunkQueryMapBuilder();
+
     public Builder setTableSplitSpecifications(
         Iterable<TableSplitSpecification> tableSplitSpecifications,
         UniformSplitterDBAdapter dbAdapter) {
       for (TableSplitSpecification tableSplitSpecification : tableSplitSpecifications) {
+        String tableName = tableSplitSpecification.tableIdentifier().tableName();
+        if (tableSplitSpecification.isPhysicalChunk()) {
+          ImmutableList.Builder<String> queries = ImmutableList.builder();
+          for (int index = 0; index < 4; index++) {
+            queries.add(
+                dbAdapter.getPhysicalChunkReadQuery(
+                    tableName, /* hasStart= */ index >= 2, /* hasEnd= */ index % 2 == 1));
+          }
+          physicalChunkQueryMapBuilder()
+              .put(tableSplitSpecification.tableIdentifier(), queries.build());
+          continue;
+        }
         String query =
             dbAdapter.getReadQuery(
-                tableSplitSpecification.tableIdentifier().tableName(),
+                tableName,
                 tableSplitSpecification.partitionColumns().stream()
                     .map(c -> c.columnName())
                     .collect(ImmutableList.toImmutableList()));

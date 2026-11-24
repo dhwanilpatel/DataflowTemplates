@@ -19,7 +19,9 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitt
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import org.apache.beam.sdk.io.jdbc.JdbcIO.PreparedStatementSetter;
 import org.checkerframework.checker.initialization.qual.Initialized;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -36,6 +38,7 @@ public class RangePreparedStatementSetter implements PreparedStatementSetter<Ran
   private final ImmutableMap<TableIdentifier, Long> numColumnsMap;
   private final ImmutableMap<TableIdentifier, ImmutableList<PartitionColumn>> partitionColumnsMap;
   private final UniformSplitterDBAdapter dbAdapter;
+  private final ImmutableSet<TableIdentifier> physicalChunkTables;
   private static final Logger logger = LoggerFactory.getLogger(PreparedStatementSetter.class);
 
   /**
@@ -61,6 +64,11 @@ public class RangePreparedStatementSetter implements PreparedStatementSetter<Ran
                 ImmutableMap.toImmutableMap(
                     specification -> specification.tableIdentifier(),
                     specification -> specification.partitionColumns()));
+    this.physicalChunkTables =
+        tableSplitSpecifications.stream()
+            .filter(TableSplitSpecification::isPhysicalChunk)
+            .map(TableSplitSpecification::tableIdentifier)
+            .collect(ImmutableSet.toImmutableSet());
   }
 
   /**
@@ -117,6 +125,29 @@ public class RangePreparedStatementSetter implements PreparedStatementSetter<Ran
       Range element, @UnknownKeyFor @NonNull @Initialized PreparedStatement preparedStatement)
       throws @UnknownKeyFor @NonNull @Initialized Exception {
     com.google.common.base.Preconditions.checkNotNull(element, "Range element cannot be null");
+    if (physicalChunkTables.contains(element.tableIdentifier())) {
+      setPhysicalChunkParameters(element, preparedStatement);
+      return;
+    }
     setRangeParameters(element, preparedStatement, 1);
+  }
+
+  /**
+   * Binds the start (if any) and then the end (if any) of a physical chunk, matching {@link
+   * com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter#getPhysicalChunkReadQuery}.
+   */
+  private static void setPhysicalChunkParameters(Range element, PreparedStatement preparedStatement)
+      throws SQLException {
+    if (!element.isPhysicalChunk()) {
+      logger.error("Got non-chunk Range {} for a table read by physical chunks", element);
+      throw new RuntimeException("Invalid Range");
+    }
+    int parameterIdx = 1;
+    if (element.start() != null) {
+      preparedStatement.setString(parameterIdx++, (String) element.start());
+    }
+    if (element.end() != null) {
+      preparedStatement.setString(parameterIdx, (String) element.end());
+    }
   }
 }

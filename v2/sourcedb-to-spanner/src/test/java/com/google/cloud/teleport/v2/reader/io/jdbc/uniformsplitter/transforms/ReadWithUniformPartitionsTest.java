@@ -25,9 +25,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.DataSourceProviderImpl;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkBoundaryQuery;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableReadSpecification;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
@@ -908,6 +913,218 @@ public class ReadWithUniformPartitionsTest implements Serializable {
     } finally {
       TransformTestUtils.dropDerbyTable(tableName1);
       TransformTestUtils.dropDerbyTable(tableName2);
+    }
+  }
+
+  @Test
+  public void testReadWithUniformPartitions_physicalChunksOnly() throws Exception {
+    TableIdentifier id =
+        TableIdentifier.builder()
+            .setDataSourceId("b1a1ec3b-195d-4755-b04b-02bc64dc4458")
+            .setTableName(tableName)
+            .build();
+    TableSplitSpecification spec = physicalChunkSpec(id);
+    TableReadSpecification<String> readSpec =
+        TableReadSpecification.<String>builder()
+            .setTableIdentifier(id)
+            .setRowMapper(prefixMapper(""))
+            .build();
+
+    ReadWithUniformPartitions<String> readWithUniformPartitions =
+        ReadWithUniformPartitions.<String>builder()
+            .setTableSplitSpecifications(ImmutableList.of(spec))
+            .setTableReadSpecifications(ImmutableMap.of(id, readSpec))
+            .setDbAdapter(new KeyAsAddressDialectAdapter())
+            .setDataSourceProvider(
+                DataSourceProviderImpl.builder()
+                    .addDataSource("b1a1ec3b-195d-4755-b04b-02bc64dc4458", dataSourceProviderFn)
+                    .build())
+            .build();
+
+    PCollection<String> output =
+        (PCollection<String>) testPipeline.apply(readWithUniformPartitions);
+
+    // Chunks [null, 15), [15, 30) and [30, null) together cover every row exactly once.
+    PAssert.that(output)
+        .containsInAnyOrder("Data A", "Data B", "Data C", "Data D", "Data E", "Data F");
+    testPipeline.run().waitUntilFinish();
+    assertThat(readWithUniformPartitions.columnRangeSplitSpecifications()).isEmpty();
+    assertThat(readWithUniformPartitions.maxSplitStages()).isEqualTo(0L);
+  }
+
+  @Test
+  public void testReadWithUniformPartitions_mixedPhysicalChunksAndColumnRanges()
+      throws SQLException {
+    String columnRangeTableName = "test_table_mixed_column_range";
+    TransformTestUtils.createDerbyTable(columnRangeTableName);
+    try {
+      TableIdentifier chunkId =
+          TableIdentifier.builder()
+              .setDataSourceId("b1a1ec3b-195d-4755-b04b-02bc64dc4458")
+              .setTableName(tableName)
+              .build();
+      TableIdentifier columnRangeId =
+          TableIdentifier.builder()
+              .setDataSourceId("b1a1ec3b-195d-4755-b04b-02bc64dc4458")
+              .setTableName(columnRangeTableName)
+              .build();
+      TableSplitSpecification columnRangeSpec =
+          TableSplitSpecification.builder()
+              .setTableIdentifier(columnRangeId)
+              .setApproxRowCount(6L)
+              .setPartitionColumns(
+                  ImmutableList.of(
+                      PartitionColumn.builder()
+                          .setColumnTypeName("dummy")
+                          .setColumnName("col1")
+                          .setColumnClass(Integer.class)
+                          .build()))
+              .build();
+      RowMapper<String> chunkMapper = prefixMapper("chunk:");
+      RowMapper<String> columnRangeMapper = prefixMapper("range:");
+      TestRangesPeek testRangesPeek =
+          new TestRangesPeek(
+              capturedRanges -> {
+                // Only column ranges are peeked: chunk addresses are not destination keys.
+                for (Range range : capturedRanges) {
+                  assertThat(range.isPhysicalChunk()).isFalse();
+                  assertThat(range.tableIdentifier()).isEqualTo(columnRangeId);
+                }
+              });
+
+      ReadWithUniformPartitions<String> readWithUniformPartitions =
+          ReadWithUniformPartitions.<String>builder()
+              .setTableSplitSpecifications(
+                  ImmutableList.of(physicalChunkSpec(chunkId), columnRangeSpec))
+              .setTableReadSpecifications(
+                  ImmutableMap.of(
+                      chunkId,
+                      TableReadSpecification.<String>builder()
+                          .setTableIdentifier(chunkId)
+                          .setRowMapper(chunkMapper)
+                          .build(),
+                      columnRangeId,
+                      TableReadSpecification.<String>builder()
+                          .setTableIdentifier(columnRangeId)
+                          .setRowMapper(columnRangeMapper)
+                          .build()))
+              .setDbAdapter(new KeyAsAddressDialectAdapter())
+              .setDataSourceProvider(
+                  DataSourceProviderImpl.builder()
+                      .addDataSource("b1a1ec3b-195d-4755-b04b-02bc64dc4458", dataSourceProviderFn)
+                      .build())
+              .setAdditionalOperationsOnRanges(testRangesPeek)
+              .build();
+
+      PCollection<String> output =
+          (PCollection<String>) testPipeline.apply(readWithUniformPartitions);
+
+      PAssert.that(output)
+          .containsInAnyOrder(
+              "chunk:Data A",
+              "chunk:Data B",
+              "chunk:Data C",
+              "chunk:Data D",
+              "chunk:Data E",
+              "chunk:Data F",
+              "range:Data A",
+              "range:Data B",
+              "range:Data C",
+              "range:Data D",
+              "range:Data E",
+              "range:Data F");
+      testPipeline.run().waitUntilFinish();
+      assertThat(readWithUniformPartitions.columnRangeSplitSpecifications())
+          .containsExactly(columnRangeSpec);
+    } finally {
+      TransformTestUtils.dropDerbyTable(columnRangeTableName);
+    }
+  }
+
+  /** Maps the data column, with a prefix. An anonymous class, so Beam can infer the coder. */
+  private static RowMapper<String> prefixMapper(String prefix) {
+    return new RowMapper<String>() {
+      @Override
+      public String mapRow(ResultSet resultSet) throws Exception {
+        return prefix + resultSet.getString(3);
+      }
+    };
+  }
+
+  private static TableSplitSpecification physicalChunkSpec(TableIdentifier id) {
+    return TableSplitSpecification.builder()
+        .setTableIdentifier(id)
+        .setApproxRowCount(6L)
+        .setPartitionColumns(
+            ImmutableList.of(
+                PartitionColumn.builder()
+                    .setColumnTypeName("dummy")
+                    .setColumnName("col1")
+                    .setColumnClass(Integer.class)
+                    .build()))
+        .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+        .setPhysicalChunkTable(
+            PhysicalChunkTable.builder()
+                .setOwner("APP")
+                .setTableName(id.tableName())
+                .setApproxBytes(600L)
+                .build())
+        .build();
+  }
+
+  /**
+   * Test adapter that treats {@code col1} of the Derby test table as the physical address, so that
+   * physical chunk planning and reading can run end to end on Derby.
+   */
+  private static class KeyAsAddressDialectAdapter implements UniformSplitterDBAdapter {
+    private final MysqlDialectAdapter delegate = new MysqlDialectAdapter(MySqlVersion.DEFAULT);
+
+    @Override
+    public String getReadQuery(String tableName, ImmutableList<String> partitionColumns) {
+      return delegate.getReadQuery(tableName, partitionColumns);
+    }
+
+    @Override
+    public String getCountQuery(
+        String tableName, ImmutableList<String> partitionColumns, long timeoutMillis) {
+      return delegate.getCountQuery(tableName, partitionColumns, timeoutMillis);
+    }
+
+    @Override
+    public String getBoundaryQuery(
+        String tableName, ImmutableList<String> partitionColumns, String colName) {
+      return delegate.getBoundaryQuery(tableName, partitionColumns, colName);
+    }
+
+    @Override
+    public boolean checkForTimeout(SQLException exception) {
+      return delegate.checkForTimeout(exception);
+    }
+
+    @Override
+    public String getCollationsOrderQuery(String dbCharset, String dbCollation, boolean padSpace) {
+      return delegate.getCollationsOrderQuery(dbCharset, dbCollation, padSpace);
+    }
+
+    @Override
+    public PhysicalChunkBoundaryQuery getPhysicalChunkBoundaryQuery(
+        PhysicalChunkTable table, PhysicalChunkTarget target) {
+      return PhysicalChunkBoundaryQuery.create(
+          "SELECT * FROM (VALUES ('15', 600), ('30', 600)) AS V(SPLIT, TOTAL)",
+          ImmutableList.of(),
+          "SELECT 1 FROM " + table.tableName());
+    }
+
+    @Override
+    public String getPhysicalChunkReadQuery(String tableName, boolean hasStart, boolean hasEnd) {
+      StringBuilder query = new StringBuilder("SELECT * FROM ").append(tableName);
+      if (hasStart) {
+        query.append(" WHERE col1 >= CAST(? AS INT)");
+      }
+      if (hasEnd) {
+        query.append(hasStart ? " AND" : " WHERE").append(" col1 < CAST(? AS INT)");
+      }
+      return query.toString();
     }
   }
 
