@@ -182,7 +182,8 @@ public class OracleDialectAdapter implements DialectAdapter {
     }
     try (Connection conn = dataSource.getConnection()) {
       String owner =
-          sourceSchemaReference.namespace() != null
+          (sourceSchemaReference.namespace() != null
+                  && !sourceSchemaReference.namespace().isBlank())
               ? sourceSchemaReference.namespace()
               : conn.getMetaData().getUserName();
       ImmutableMap<String, Long> heapTables = discoverHeapTables(conn, owner);
@@ -290,10 +291,10 @@ public class OracleDialectAdapter implements DialectAdapter {
     bindValues.add(table.owner(), table.tableName());
     String targetExpression;
     if (target.numPartitions() != null) {
-      targetExpression = "CEIL(C.TOTAL / ?)";
+      targetExpression = "CEIL(C.TOTAL / CAST(? AS NUMBER))";
       bindValues.add(target.numPartitions());
     } else {
-      targetExpression = "?";
+      targetExpression = "CAST(? AS NUMBER)";
       bindValues.add(target.targetChunkBytes());
     }
     bindValues.add(target.minChunkBytes(), target.maxChunkBytes(), target.maxChunks());
@@ -315,9 +316,10 @@ public class OracleDialectAdapter implements DialectAdapter {
             + " C AS (SELECT NVL(SUM(X.BLKS * X.BS), 0) TOTAL FROM X),"
             + " S AS (SELECT C.TOTAL, GREATEST(LEAST(GREATEST("
             + targetExpression
-            + ", ?), ?), CEIL(C.TOTAL / ?), 1) CB FROM C),"
+            + ", CAST(? AS NUMBER)), CAST(? AS NUMBER)), CEIL(C.TOTAL / CAST(? AS NUMBER)), 1)"
+            + " CB FROM C),"
             + " B AS (SELECT X.OBJD, X.BIG, X.RFNO, X.BID, X.BLKS,"
-            + " X.BID + CEIL((CEIL(X.CUM / S.CB) * S.CB + K.I * S.CB - X.CUM) / X.BS) BLK,"
+            + " X.BID + TRUNC((CEIL(X.CUM / S.CB) * S.CB + K.I * S.CB - X.CUM) / X.BS) BLK,"
             + " CEIL(X.CUM / S.CB) * S.CB + K.I * S.CB POS"
             + " FROM X CROSS JOIN S"
             + " CROSS APPLY (SELECT LEVEL - 1 I FROM DUAL"

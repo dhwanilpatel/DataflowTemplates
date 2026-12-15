@@ -100,6 +100,15 @@ final class PlanPhysicalChunksDoFn extends DoFn<TableIdentifier, Range> implemen
 
   @FinishBundle
   public void finishBundle() {
+    closeDataSourceManager();
+  }
+
+  @Teardown
+  public void tearDown() {
+    closeDataSourceManager();
+  }
+
+  private void closeDataSourceManager() {
     if (dataSourceManager != null) {
       dataSourceManager.closeAll();
       dataSourceManager = null;

@@ -107,6 +107,12 @@ public class OracleDialectAdapterPhysicalChunkTest {
     assertThat(query.sql()).contains("JOIN ALL_OBJECTS O");
     assertThat(query.sql()).contains("DBMS_ROWID.ROWID_CREATE");
     assertThat(query.sql()).contains("WHEN E.RELATIVE_FNO = 1024");
+    assertThat(query.sql())
+        .contains(
+            "GREATEST(LEAST(GREATEST(CAST(? AS NUMBER), CAST(? AS NUMBER)), CAST(? AS NUMBER)),"
+                + " CEIL(C.TOTAL / CAST(? AS NUMBER)), 1)");
+    assertThat(query.sql())
+        .contains("X.BID + TRUNC((CEIL(X.CUM / S.CB) * S.CB + K.I * S.CB - X.CUM) / X.BS) BLK");
     assertThat(query.sql()).endsWith("ORDER BY R.OBJD, R.DBA");
     assertThat(query.nonEmptyProbeSql())
         .isEqualTo("SELECT 1 FROM \"HR\".\"ORDERS\" WHERE ROWNUM = 1");
@@ -125,7 +131,10 @@ public class OracleDialectAdapterPhysicalChunkTest {
             "HR", "ORDERS", 64L, target.minChunkBytes(), target.maxChunkBytes(), target.maxChunks())
         .inOrder();
     assertThat(countParameters(query.sql())).isEqualTo(query.bindValues().size());
-    assertThat(query.sql()).contains("GREATEST(LEAST(GREATEST(CEIL(C.TOTAL / ?), ?), ?)");
+    assertThat(query.sql())
+        .contains(
+            "GREATEST(LEAST(GREATEST(CEIL(C.TOTAL / CAST(? AS NUMBER)), CAST(? AS NUMBER)),"
+                + " CAST(? AS NUMBER))");
   }
 
   @Test
@@ -174,6 +183,21 @@ public class OracleDialectAdapterPhysicalChunkTest {
 
     verify(heapStatement).setString(1, "SALES");
     assertThat(tables.get("ORDERS").owner()).isEqualTo("SALES");
+  }
+
+  @Test
+  public void testDiscoverPhysicalChunkTables_blankNamespaceFallsBackToUserName() throws Exception {
+    PreparedStatement heapStatement =
+        mockHeapTables(HEAP_QUERY_WITH_HYBRID, ImmutableMap.of("ORDERS", 1000L));
+
+    ImmutableMap<String, PhysicalChunkTable> tables =
+        adapter.discoverPhysicalChunkTables(
+            dataSource,
+            JdbcSchemaReference.builder().setDbName("ORCLPDB1").setNamespace("").build(),
+            ImmutableList.of("ORDERS"));
+
+    verify(heapStatement).setString(1, "HR");
+    assertThat(tables.get("ORDERS").owner()).isEqualTo("HR");
   }
 
   @Test
