@@ -19,18 +19,23 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -45,8 +50,9 @@ public class QueryProviderImplTest {
             .build();
     String query = "SELECT * FROM knownTable";
 
-    UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
-    when(mockAdapter.getReadQuery(eq("knownTable"), any())).thenReturn(query);
+    UniformSplitterDBAdapter mockAdapter =
+        mock(UniformSplitterDBAdapter.class, Mockito.CALLS_REAL_METHODS);
+    doReturn(query).when(mockAdapter).getReadQuery(eq("knownTable"), any());
 
     TableSplitSpecification spec =
         TableSplitSpecification.builder()
@@ -82,6 +88,37 @@ public class QueryProviderImplTest {
   }
 
   @Test
+  public void testGetQuery_delegatesPhysicalChunkToAdapter() throws Exception {
+    TableIdentifier chunkTable =
+        TableIdentifier.builder()
+            .setDataSourceId("b1a1ec3b-195d-4755-b04b-02bc64dc4458")
+            .setTableName("\"chunkTable\"")
+            .build();
+    TableSplitSpecification spec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(chunkTable)
+            .setApproxRowCount(100L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(
+                PhysicalChunkMetadata.create(
+                    PhysicalChunkTable.builder().setOwner("HR").setTableName("chunkTable").build()))
+            .build();
+    Range chunk = Range.forPhysicalChunk(chunkTable, "A", "B", 1);
+
+    UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
+    String expected =
+        "SELECT * FROM \"chunkTable\" WHERE ROWID >= CHARTOROWID(?) AND ROWID < CHARTOROWID(?)";
+    when(mockAdapter.getReadQuery(spec, chunk)).thenReturn(expected);
+
+    QueryProviderImpl queryProvider =
+        QueryProviderImpl.builder()
+            .setTableSplitSpecifications(ImmutableList.of(spec), mockAdapter)
+            .build();
+
+    assertThat(queryProvider.getQuery(chunk)).isEqualTo(expected);
+  }
+
+  @Test
   public void testGetQuery_throwsOnUnknownTable() throws Exception {
     TableIdentifier knownTable =
         TableIdentifier.builder()
@@ -89,7 +126,6 @@ public class QueryProviderImplTest {
             .setTableName("knownTable")
             .build();
     UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
-    when(mockAdapter.getReadQuery(eq("knownTable"), any())).thenReturn("SELECT * FROM knownTable");
 
     TableSplitSpecification spec =
         TableSplitSpecification.builder()
@@ -149,14 +185,13 @@ public class QueryProviderImplTest {
             .build();
 
     UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
-    String expectedQuery = "SELECT col1 FROM testTable";
-    when(mockAdapter.getReadQuery(eq("testTable"), any())).thenReturn(expectedQuery);
 
     QueryProviderImpl queryProvider =
         QueryProviderImpl.builder()
             .setTableSplitSpecifications(ImmutableList.of(spec), mockAdapter)
             .build();
 
-    assertThat(queryProvider.queryMap()).containsEntry(tableId, expectedQuery);
+    assertThat(queryProvider.tableSplitSpecificationMap()).containsEntry(tableId, spec);
+    assertThat(queryProvider.dbAdapter()).isSameInstanceAs(mockAdapter);
   }
 }

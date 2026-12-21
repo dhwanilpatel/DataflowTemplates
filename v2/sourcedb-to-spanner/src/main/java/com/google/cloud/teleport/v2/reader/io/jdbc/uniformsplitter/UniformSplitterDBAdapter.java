@@ -15,20 +15,24 @@
  */
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter;
 
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkBoundaryQuery;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryExtractorFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.stringmapper.CollationOrderRow;
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.Serializable;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.time.OffsetTime;
 import java.util.List;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 
 /** Helper Interface to help uniform splitter adapt to the source database. */
@@ -110,46 +114,115 @@ public interface UniformSplitterDBAdapter extends Serializable {
   }
 
   /**
-   * Default chunk sizes (target, minimum, and maximum chunk size) for this source dialect.
+   * Returns the SQL query to read a single {@link Range} according to the table's {@link
+   * TableSplitSpecification#splitStrategy()}.
    *
-   * <p>Chunk sizes depend on the source database (throughput, read size, and long-query limits),
-   * whereas the chunk cap ({@link PhysicalChunkTarget#DEFAULT_MAX_CHUNKS}) and {@code
-   * numPartitions} belong to the pipeline and are applied on top via {@link
-   * PhysicalChunkTarget#withPipelineLimits(Long)}. Dialect adapters override this only if their
-   * default chunk sizes differ from the shared defaults.
+   * <p>The default handles {@link SplitStrategy#COLUMN_RANGE} by delegating to {@link
+   * #getReadQuery(String, ImmutableList)} and throws {@link UnsupportedOperationException} for
+   * other strategies. Dialects supporting additional strategies should override this method and
+   * delegate {@link SplitStrategy#COLUMN_RANGE} to {@code super}.
    *
-   * @return default chunk sizing for this dialect.
+   * @param tableSplitSpecification split specification for the range's table.
+   * @param range range to read.
+   * @return SQL read query for {@code range}.
    */
-  default PhysicalChunkTarget getPhysicalChunkDefaults() {
-    return PhysicalChunkTarget.withNumPartitions(null);
+  default String getReadQuery(TableSplitSpecification tableSplitSpecification, Range range) {
+    if (tableSplitSpecification.splitStrategy() == SplitStrategy.COLUMN_RANGE) {
+      Preconditions.checkArgument(
+          !range.isPhysicalChunk(),
+          "Got physical chunk range %s for column-range table %s",
+          range,
+          tableSplitSpecification.tableIdentifier());
+      return getReadQuery(
+          tableSplitSpecification.tableIdentifier().tableName(),
+          tableSplitSpecification.partitionColumns().stream()
+              .map(PartitionColumn::columnName)
+              .collect(ImmutableList.toImmutableList()));
+    }
+    throw new UnsupportedOperationException(
+        "Split strategy "
+            + tableSplitSpecification.splitStrategy()
+            + " is not supported by this dialect");
   }
 
   /**
-   * Queries to plan the physical chunks of a table that {@code
-   * DialectAdapter#discoverPhysicalChunkTables} reported as eligible. The shared reader code runs
-   * them; see {@link PhysicalChunkBoundaryQuery} for the contract.
+   * Binds {@link PreparedStatement} parameters for a range query (read or count) according to the
+   * table's {@link TableSplitSpecification#splitStrategy()}.
    *
-   * @param table what discovery found about the table.
-   * @param target chunk sizing rules. The query must size chunks as in {@link
-   *     PhysicalChunkTarget#chunkBytes(long)}.
-   * @return queries to plan the table's chunks.
+   * <p>The default binds parameters for {@link SplitStrategy#COLUMN_RANGE} (5 parameters per
+   * partition column, converting boundary values via {@link #toQueryParameter}) and throws {@link
+   * UnsupportedOperationException} for other strategies. Dialects supporting additional strategies
+   * should override this method alongside {@link #getReadQuery(TableSplitSpecification, Range)} and
+   * delegate {@link SplitStrategy#COLUMN_RANGE} to {@code super}.
+   *
+   * @param tableSplitSpecification split specification for the range's table.
+   * @param range range whose parameters are bound.
+   * @param preparedStatement prepared statement to bind parameters on.
+   * @throws SQLException if binding fails.
    */
-  default PhysicalChunkBoundaryQuery getPhysicalChunkBoundaryQuery(
-      PhysicalChunkTable table, PhysicalChunkTarget target) {
-    throw new UnsupportedOperationException("Physical chunks are not supported by this dialect");
+  default void setRangeQueryParameters(
+      TableSplitSpecification tableSplitSpecification,
+      Range range,
+      PreparedStatement preparedStatement)
+      throws SQLException {
+    if (tableSplitSpecification.splitStrategy() != SplitStrategy.COLUMN_RANGE) {
+      throw new UnsupportedOperationException(
+          "Split strategy "
+              + tableSplitSpecification.splitStrategy()
+              + " is not supported by this dialect");
+    }
+    Preconditions.checkArgument(
+        !range.isPhysicalChunk(),
+        "Got physical chunk range %s for column-range table %s",
+        range,
+        tableSplitSpecification.tableIdentifier());
+    ImmutableList<PartitionColumn> partitionColumns = tableSplitSpecification.partitionColumns();
+    long rangeColumns = range.height() + 1;
+    long extraColumns = partitionColumns.size() - rangeColumns;
+    int parameterIdx = 1;
+    Range current = range;
+    for (long i = 0; i < rangeColumns; i++) {
+      PartitionColumn pc = partitionColumns.get((int) i);
+      Object start = toQueryParameter(current.start(), pc);
+      Object end = toQueryParameter(current.end(), pc);
+      preparedStatement.setObject(parameterIdx++, true /* include column */);
+      preparedStatement.setObject(parameterIdx++, start);
+      preparedStatement.setObject(parameterIdx++, end);
+      preparedStatement.setObject(parameterIdx++, current.isLast());
+      preparedStatement.setObject(parameterIdx++, end);
+      current = current.childRange();
+    }
+    for (long i = 0; i < extraColumns; i++) {
+      preparedStatement.setObject(parameterIdx++, false /* include column */);
+      preparedStatement.setObject(parameterIdx++, null);
+      preparedStatement.setObject(parameterIdx++, null);
+      preparedStatement.setObject(parameterIdx++, false);
+      preparedStatement.setObject(parameterIdx++, null);
+    }
   }
 
   /**
-   * Query reading one physical chunk. Bind parameters are the chunk's start (inclusive) if {@code
-   * hasStart}, followed by its end (exclusive) if {@code hasEnd}, both as strings.
+   * Plans all {@link Range}s for a table using a one-shot (non-iterative) {@link SplitStrategy},
+   * streaming each planned range to {@code rangeConsumer}.
    *
-   * @param tableName delimited table name.
-   * @param hasStart whether the chunk has a start.
-   * @param hasEnd whether the chunk has an end.
-   * @return read query.
+   * <p>The default throws {@link UnsupportedOperationException}. Dialects supporting strategies
+   * other than {@link SplitStrategy#COLUMN_RANGE} should override this method.
+   *
+   * @param connection open JDBC connection to the source database.
+   * @param tableSplitSpecification split specification for the table.
+   * @param rangeConsumer consumer receiving planned ranges in order.
+   * @return total number of ranges emitted.
+   * @throws SQLException on database error.
    */
-  default String getPhysicalChunkReadQuery(String tableName, boolean hasStart, boolean hasEnd) {
-    throw new UnsupportedOperationException("Physical chunks are not supported by this dialect");
+  default long planRanges(
+      Connection connection,
+      TableSplitSpecification tableSplitSpecification,
+      Consumer<Range> rangeConsumer)
+      throws SQLException {
+    throw new UnsupportedOperationException(
+        "Range planning for split strategy "
+            + tableSplitSpecification.splitStrategy()
+            + " is not supported by this dialect");
   }
 
   default LocalTime extractBoundaryLocalTime(ResultSet rs, int index) throws SQLException {

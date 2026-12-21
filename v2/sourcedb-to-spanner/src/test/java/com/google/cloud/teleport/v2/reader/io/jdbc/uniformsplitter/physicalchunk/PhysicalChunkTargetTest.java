@@ -17,10 +17,19 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchun
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
+import static org.mockito.Mockito.doReturn;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitMetadata;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.common.collect.ImmutableList;
+import java.sql.PreparedStatement;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -134,22 +143,101 @@ public class PhysicalChunkTargetTest {
   }
 
   @Test
+  public void testPhysicalChunkMetadata_withMaxPartitionsHint() {
+    PhysicalChunkTable table =
+        PhysicalChunkTable.builder().setOwner("O").setTableName("T").setApproxBytes(1024L).build();
+    PhysicalChunkMetadata defaultMetadata = PhysicalChunkMetadata.create(table);
+    assertThat(defaultMetadata.splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
+    assertThat(defaultMetadata.table()).isEqualTo(table);
+    assertThat(defaultMetadata.target()).isEqualTo(PhysicalChunkTarget.withNumPartitions(null));
+
+    PhysicalChunkTarget sourceDefaults =
+        PhysicalChunkTarget.builder()
+            .setMinChunkBytes(2 * MB)
+            .setTargetChunkBytes(16 * MB)
+            .setMaxChunkBytes(128 * MB)
+            .setMaxChunks(10L)
+            .build();
+    PhysicalChunkMetadata updated =
+        PhysicalChunkMetadata.create(table, sourceDefaults).withMaxPartitionsHint(32L);
+    assertThat(updated.table()).isEqualTo(table);
+    assertThat(updated.target().targetChunkBytes()).isEqualTo(16 * MB);
+    assertThat(updated.target().maxChunks()).isEqualTo(PhysicalChunkTarget.DEFAULT_MAX_CHUNKS);
+    assertThat(updated.target().numPartitions()).isEqualTo(32L);
+
+    SplitMetadata customMetadata = () -> SplitStrategy.PHYSICAL_CHUNK;
+    assertThat(customMetadata.withMaxPartitionsHint(10L)).isSameInstanceAs(customMetadata);
+  }
+
+  @Test
   public void testAdapterDefaults() throws Exception {
     DialectAdapter adapter = Mockito.mock(DialectAdapter.class, Mockito.CALLS_REAL_METHODS);
+    TableIdentifier tableId =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("\"T\"").build();
+    PartitionColumn idCol =
+        PartitionColumn.builder()
+            .setColumnName("ID")
+            .setColumnClass(Long.class)
+            .setColumnTypeName("NUMBER")
+            .build();
+    TableSplitSpecification columnRangeSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setPartitionColumns(ImmutableList.of(idCol))
+            .setApproxRowCount(100L)
+            .build();
+    Range columnRange =
+        Range.<Long>builder()
+            .setTableIdentifier(tableId)
+            .setColName("ID")
+            .setColClass(Long.class)
+            .setColumnTypeName("NUMBER")
+            .setStart(1L)
+            .setEnd(10L)
+            .setBoundarySplitter(BoundarySplitterFactory.create(Long.class))
+            .build();
     PhysicalChunkTable table = PhysicalChunkTable.builder().setOwner("O").setTableName("T").build();
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+    TableSplitSpecification physicalChunkSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setApproxRowCount(100L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(PhysicalChunkMetadata.create(table))
+            .build();
+    Range physicalChunkRange = Range.forPhysicalChunk(tableId, "A", "B", 0);
+    PreparedStatement preparedStatement = Mockito.mock(PreparedStatement.class);
 
-    assertThat(adapter.getPhysicalChunkDefaults()).isEqualTo(target);
     assertThat(
-            adapter.discoverPhysicalChunkTables(
+            adapter.discoverSplitMetadata(
                 null, JdbcSchemaReference.builder().setDbName("db").build(), ImmutableList.of("T")))
         .isEmpty();
+
+    doReturn("SELECT * FROM \"T\" WHERE ...")
+        .when(adapter)
+        .getReadQuery("\"T\"", ImmutableList.of("ID"));
+    assertThat(adapter.getReadQuery(columnRangeSpec, columnRange))
+        .isEqualTo("SELECT * FROM \"T\" WHERE ...");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> adapter.getReadQuery(columnRangeSpec, physicalChunkRange));
     assertThrows(
         UnsupportedOperationException.class,
-        () -> adapter.getPhysicalChunkBoundaryQuery(table, target));
+        () -> adapter.getReadQuery(physicalChunkSpec, physicalChunkRange));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            adapter.setRangeQueryParameters(
+                columnRangeSpec, physicalChunkRange, preparedStatement));
     assertThrows(
         UnsupportedOperationException.class,
-        () -> adapter.getPhysicalChunkReadQuery("\"T\"", true, true));
+        () ->
+            adapter.setRangeQueryParameters(
+                physicalChunkSpec, physicalChunkRange, preparedStatement));
+
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> adapter.planRanges(null, physicalChunkSpec, r -> {}));
   }
 
   @Test

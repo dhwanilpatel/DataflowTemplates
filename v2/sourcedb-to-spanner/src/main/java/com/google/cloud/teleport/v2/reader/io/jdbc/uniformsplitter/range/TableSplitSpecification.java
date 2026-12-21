@@ -16,8 +16,6 @@
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range;
 
 import com.google.auto.value.AutoValue;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.Serializable;
@@ -77,30 +75,23 @@ public abstract class TableSplitSpecification implements Serializable {
   public abstract Range initialRange();
 
   /**
-   * How the table is split. Defaults to {@link SplitStrategy#COLUMN_RANGE}. Tables using {@link
-   * SplitStrategy#PHYSICAL_CHUNK} skip the column range steps (initial split, count and merge) and
-   * are planned once from their layout.
+   * How the table is split. Defaults to {@link SplitStrategy#COLUMN_RANGE}. Tables using other
+   * strategies skip the column-range splitting stages and are planned via {@link
+   * com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter#planRanges}.
    */
   public abstract SplitStrategy splitStrategy();
 
   /**
-   * What discovery found about the table if it is read by physical chunks. Set if and only if
-   * {@link #splitStrategy()} is {@link SplitStrategy#PHYSICAL_CHUNK}.
+   * Strategy-specific metadata discovered for the table. {@code null} when {@link #splitStrategy()}
+   * is {@link SplitStrategy#COLUMN_RANGE}; non-null with a matching {@link
+   * SplitMetadata#splitStrategy()} otherwise.
    */
   @Nullable
-  public abstract PhysicalChunkTable physicalChunkTable();
+  public abstract SplitMetadata splitMetadata();
 
-  /**
-   * Chunk sizing rules if the table is read by physical chunks. Set if and only if {@link
-   * #splitStrategy()} is {@link SplitStrategy#PHYSICAL_CHUNK}; defaults to {@link
-   * PhysicalChunkTarget#withNumPartitions(Long) the default sizing}.
-   */
-  @Nullable
-  public abstract PhysicalChunkTarget physicalChunkTarget();
-
-  /** True if the table is read by physical chunks. */
-  public boolean isPhysicalChunk() {
-    return splitStrategy() == SplitStrategy.PHYSICAL_CHUNK;
+  /** True if the table uses the default column-range splitting strategy. */
+  public boolean isColumnRange() {
+    return splitStrategy() == SplitStrategy.COLUMN_RANGE;
   }
 
   /**
@@ -130,8 +121,7 @@ public abstract class TableSplitSpecification implements Serializable {
   public static Builder builder() {
     return new AutoValue_TableSplitSpecification.Builder()
         .setSplitStrategy(SplitStrategy.COLUMN_RANGE)
-        .setPhysicalChunkTable(null)
-        .setPhysicalChunkTarget(null);
+        .setSplitMetadata(null);
   }
 
   /**
@@ -172,15 +162,10 @@ public abstract class TableSplitSpecification implements Serializable {
 
     abstract SplitStrategy splitStrategy();
 
-    public abstract Builder setPhysicalChunkTable(@Nullable PhysicalChunkTable value);
+    public abstract Builder setSplitMetadata(@Nullable SplitMetadata value);
 
     @Nullable
-    abstract PhysicalChunkTable physicalChunkTable();
-
-    public abstract Builder setPhysicalChunkTarget(@Nullable PhysicalChunkTarget value);
-
-    @Nullable
-    abstract PhysicalChunkTarget physicalChunkTarget();
+    abstract SplitMetadata splitMetadata();
 
     abstract Optional<ImmutableList<PartitionColumn>> partitionColumns();
 
@@ -189,30 +174,30 @@ public abstract class TableSplitSpecification implements Serializable {
     abstract TableSplitSpecification autoBuild();
 
     public TableSplitSpecification build() {
-      if (splitStrategy() == SplitStrategy.PHYSICAL_CHUNK) {
-        Preconditions.checkState(
-            physicalChunkTable() != null,
-            "Table %s is read by physical chunks but has no physicalChunkTable",
-            tableIdentifier());
-        Preconditions.checkState(
-            initialRange() == null,
-            "Table %s is read by physical chunks and can't have an initial range",
-            tableIdentifier());
-        if (!partitionColumns().isPresent()) {
-          setPartitionColumns(ImmutableList.of());
-        }
-        if (physicalChunkTarget() == null) {
-          setPhysicalChunkTarget(PhysicalChunkTarget.withNumPartitions(null));
-        }
-      } else {
+      if (splitStrategy() == SplitStrategy.COLUMN_RANGE) {
         Preconditions.checkState(
             partitionColumns().isPresent(),
             "Table %s is read by column ranges but has no partition columns",
             tableIdentifier());
         Preconditions.checkState(
-            physicalChunkTable() == null && physicalChunkTarget() == null,
-            "Table %s is read by column ranges and can't have physical chunk details",
+            splitMetadata() == null,
+            "Table %s is read by column ranges and can't have split metadata",
             tableIdentifier());
+      } else {
+        Preconditions.checkState(
+            splitMetadata() != null && splitMetadata().splitStrategy() == splitStrategy(),
+            "Table %s uses split strategy %s but has incompatible split metadata: %s",
+            tableIdentifier(),
+            splitStrategy(),
+            splitMetadata());
+        Preconditions.checkState(
+            initialRange() == null,
+            "Table %s uses split strategy %s and can't have an initial range",
+            tableIdentifier(),
+            splitStrategy());
+        if (!partitionColumns().isPresent()) {
+          setPartitionColumns(ImmutableList.of());
+        }
       }
 
       long maxPartitionsHint;

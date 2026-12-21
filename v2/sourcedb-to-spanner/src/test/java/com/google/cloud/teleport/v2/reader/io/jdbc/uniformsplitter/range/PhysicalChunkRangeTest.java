@@ -18,6 +18,7 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.common.collect.ImmutableList;
@@ -136,6 +137,7 @@ public class PhysicalChunkRangeTest {
   public void testTableSplitSpecification_physicalChunk() {
     PhysicalChunkTable table =
         PhysicalChunkTable.builder().setOwner("HR").setTableName("T").setApproxBytes(42L).build();
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table);
 
     // Physical chunk tables do not need partition columns.
     TableSplitSpecification spec =
@@ -143,18 +145,19 @@ public class PhysicalChunkRangeTest {
             .setTableIdentifier(TABLE)
             .setApproxRowCount(100L)
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
-            .setPhysicalChunkTable(table)
+            .setSplitMetadata(metadata)
             .build();
 
-    assertThat(spec.isPhysicalChunk()).isTrue();
+    assertThat(spec.isColumnRange()).isFalse();
+    assertThat(spec.splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
     assertThat(spec.partitionColumns()).isEmpty();
-    assertThat(spec.physicalChunkTable()).isEqualTo(table);
-    assertThat(spec.physicalChunkTarget()).isEqualTo(PhysicalChunkTarget.withNumPartitions(null));
+    assertThat(spec.splitMetadata()).isEqualTo(metadata);
 
-    PhysicalChunkTarget customTarget = PhysicalChunkTarget.withNumPartitions(16L);
+    PhysicalChunkMetadata customMetadata =
+        PhysicalChunkMetadata.create(table, PhysicalChunkTarget.withNumPartitions(16L));
     TableSplitSpecification specWithTarget =
-        spec.toBuilder().setPhysicalChunkTarget(customTarget).build();
-    assertThat(specWithTarget.physicalChunkTarget()).isEqualTo(customTarget);
+        spec.toBuilder().setSplitMetadata(customMetadata).build();
+    assertThat(specWithTarget.splitMetadata()).isEqualTo(customMetadata);
   }
 
   @Test
@@ -162,15 +165,16 @@ public class PhysicalChunkRangeTest {
     TableSplitSpecification spec = columnRangeSpecBuilder().build();
 
     assertThat(spec.splitStrategy()).isEqualTo(SplitStrategy.COLUMN_RANGE);
-    assertThat(spec.isPhysicalChunk()).isFalse();
-    assertThat(spec.physicalChunkTable()).isNull();
-    assertThat(spec.physicalChunkTarget()).isNull();
+    assertThat(spec.isColumnRange()).isTrue();
+    assertThat(spec.splitMetadata()).isNull();
   }
 
   @Test
   public void testTableSplitSpecification_validation() {
     PhysicalChunkTable table =
         PhysicalChunkTable.builder().setOwner("HR").setTableName("T").build();
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table);
+    SplitMetadata mismatchedMetadata = () -> SplitStrategy.COLUMN_RANGE;
     Range initialRange =
         Range.<Long>builder()
             .setTableIdentifier(TABLE)
@@ -182,7 +186,7 @@ public class PhysicalChunkRangeTest {
             .setBoundarySplitter(BoundarySplitterFactory.create(Long.class))
             .build();
 
-    // Physical chunk tables need what discovery found and can't have an initial range.
+    // Non-column-range tables need matching split metadata and can't have an initial range.
     assertThrows(
         IllegalStateException.class,
         () -> columnRangeSpecBuilder().setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK).build());
@@ -193,10 +197,19 @@ public class PhysicalChunkRangeTest {
                 .setTableIdentifier(TABLE)
                 .setApproxRowCount(100L)
                 .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
-                .setPhysicalChunkTable(table)
+                .setSplitMetadata(mismatchedMetadata)
+                .build());
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            TableSplitSpecification.builder()
+                .setTableIdentifier(TABLE)
+                .setApproxRowCount(100L)
+                .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+                .setSplitMetadata(metadata)
                 .setInitialRange(initialRange)
                 .build());
-    // Column range tables need partition columns and can't have physical chunk details.
+    // Column range tables need partition columns and can't have split metadata.
     assertThrows(
         IllegalStateException.class,
         () ->
@@ -206,13 +219,7 @@ public class PhysicalChunkRangeTest {
                 .build());
     assertThrows(
         IllegalStateException.class,
-        () -> columnRangeSpecBuilder().setPhysicalChunkTable(table).build());
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            columnRangeSpecBuilder()
-                .setPhysicalChunkTarget(PhysicalChunkTarget.withNumPartitions(null))
-                .build());
+        () -> columnRangeSpecBuilder().setSplitMetadata(metadata).build());
   }
 
   private static TableSplitSpecification.Builder columnRangeSpecBuilder() {

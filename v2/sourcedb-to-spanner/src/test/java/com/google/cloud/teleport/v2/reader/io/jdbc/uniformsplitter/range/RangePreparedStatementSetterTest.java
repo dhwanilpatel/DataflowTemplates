@@ -21,6 +21,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter;
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter.MySqlVersion;
 import com.google.cloud.teleport.v2.source.postgres.reader.io.jdbc.dialectadapter.postgresql.PostgreSQLDialectAdapter;
@@ -133,9 +135,10 @@ public class RangePreparedStatementSetterTest {
             .setPartitionColumns(ImmutableList.of(column))
             .setApproxRowCount(1L)
             .build();
-    UniformSplitterDBAdapter adapter = mock(UniformSplitterDBAdapter.class);
-    org.mockito.Mockito.when(adapter.toQueryParameter(10, column)).thenReturn("ten");
-    org.mockito.Mockito.when(adapter.toQueryParameter(20, column)).thenReturn("twenty");
+    UniformSplitterDBAdapter adapter =
+        mock(UniformSplitterDBAdapter.class, org.mockito.Mockito.CALLS_REAL_METHODS);
+    org.mockito.Mockito.doReturn("ten").when(adapter).toQueryParameter(10, column);
+    org.mockito.Mockito.doReturn("twenty").when(adapter).toQueryParameter(20, column);
     Range range =
         Range.<Integer>builder()
             .setColumnTypeName("dummy")
@@ -154,6 +157,29 @@ public class RangePreparedStatementSetterTest {
     verify(statement).setObject(2, "ten");
     verify(statement).setObject(3, "twenty");
     verify(statement).setObject(5, "twenty");
+  }
+
+  @Test
+  public void testSetParameters_delegatesStrategyToAdapter() throws Exception {
+    TableIdentifier tableId =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("\"t\"").build();
+    TableSplitSpecification spec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setApproxRowCount(1L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(
+                PhysicalChunkMetadata.create(
+                    PhysicalChunkTable.builder().setOwner("HR").setTableName("t").build()))
+            .build();
+    Range chunk = Range.forPhysicalChunk(tableId, "A", "B", 0);
+    UniformSplitterDBAdapter adapter = mock(UniformSplitterDBAdapter.class);
+    PreparedStatement statement = mock(PreparedStatement.class);
+
+    new RangePreparedStatementSetter(ImmutableList.of(spec), adapter)
+        .setParameters(chunk, statement);
+
+    verify(adapter).setRangeQueryParameters(spec, chunk, statement);
   }
 
   @Test
