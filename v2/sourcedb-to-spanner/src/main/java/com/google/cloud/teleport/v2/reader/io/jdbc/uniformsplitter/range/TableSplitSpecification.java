@@ -76,8 +76,7 @@ public abstract class TableSplitSpecification implements Serializable {
 
   /**
    * How the table is split. Defaults to {@link SplitStrategy#COLUMN_RANGE}. Tables using other
-   * strategies skip the column-range splitting stages and are planned via {@link
-   * com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter#planRanges}.
+   * strategies skip the column-range splitting stages and are planned by their strategy planner.
    */
   public abstract SplitStrategy splitStrategy();
 
@@ -169,7 +168,7 @@ public abstract class TableSplitSpecification implements Serializable {
 
     abstract Optional<ImmutableList<PartitionColumn>> partitionColumns();
 
-    abstract Long approxRowCount();
+    abstract Optional<Long> approxRowCount();
 
     abstract TableSplitSpecification autoBuild();
 
@@ -178,6 +177,10 @@ public abstract class TableSplitSpecification implements Serializable {
         Preconditions.checkState(
             partitionColumns().isPresent(),
             "Table %s is read by column ranges but has no partition columns",
+            tableIdentifier());
+        Preconditions.checkState(
+            approxRowCount().isPresent(),
+            "Table %s is read by column ranges but approxRowCount was not set",
             tableIdentifier());
         Preconditions.checkState(
             splitMetadata() == null,
@@ -198,13 +201,16 @@ public abstract class TableSplitSpecification implements Serializable {
         if (!partitionColumns().isPresent()) {
           setPartitionColumns(ImmutableList.of());
         }
+        if (!approxRowCount().isPresent()) {
+          setApproxRowCount(0L);
+        }
       }
 
       long maxPartitionsHint;
       if (maxPartitionsHint().isPresent()) {
         maxPartitionsHint = maxPartitionsHint().get();
       } else {
-        maxPartitionsHint = inferMaxPartitions(approxRowCount());
+        maxPartitionsHint = inferMaxPartitions(approxRowCount().get());
         setMaxPartitionsHint(maxPartitionsHint);
       }
 

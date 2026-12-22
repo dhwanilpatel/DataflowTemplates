@@ -197,12 +197,12 @@ public class PhysicalChunkTargetTest {
             .setBoundarySplitter(BoundarySplitterFactory.create(Long.class))
             .build();
     PhysicalChunkTable table = PhysicalChunkTable.builder().setOwner("O").setTableName("T").build();
+    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
     TableSplitSpecification physicalChunkSpec =
         TableSplitSpecification.builder()
             .setTableIdentifier(tableId)
-            .setApproxRowCount(100L)
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
-            .setSplitMetadata(PhysicalChunkMetadata.create(table))
+            .setSplitMetadata(PhysicalChunkMetadata.create(table, target))
             .build();
     Range physicalChunkRange = Range.forPhysicalChunk(tableId, "A", "B", 0);
     PreparedStatement preparedStatement = Mockito.mock(PreparedStatement.class);
@@ -241,7 +241,7 @@ public class PhysicalChunkTargetTest {
 
     assertThrows(
         UnsupportedOperationException.class,
-        () -> adapter.planRanges(null, physicalChunkSpec, r -> {}));
+        () -> adapter.getPhysicalChunkBoundaryQuery(table, target));
   }
 
   @Test

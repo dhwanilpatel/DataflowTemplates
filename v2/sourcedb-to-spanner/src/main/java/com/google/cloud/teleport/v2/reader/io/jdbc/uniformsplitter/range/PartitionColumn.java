@@ -67,30 +67,31 @@ public abstract class PartitionColumn implements Serializable {
   public abstract String columnTypeName();
 
   /**
-   * Column name used by the boundaries of physical chunk ranges. It is not a real column: a chunk
-   * is a range of physical row addresses, read with the dialect adapter's physical chunk query.
+   * Column name used by the boundaries of non-splittable planned ranges (such as physical chunks or
+   * partition ranges). It is not a real table column.
    */
-  static final String PHYSICAL_CHUNK_COLUMN_NAME = "__PHYSICAL_CHUNK__";
+  static final String PLANNED_RANGE_COLUMN_NAME = "__PLANNED_RANGE__";
 
-  /** Column type name used by the boundaries of physical chunk ranges. */
-  static final String PHYSICAL_CHUNK_COLUMN_TYPE = "physical_chunk";
+  /** Column type name used by the boundaries of non-splittable planned ranges. */
+  static final String PLANNED_RANGE_COLUMN_TYPE = "planned_range";
 
   /**
-   * The pseudo column of physical chunk ranges. Its values are row addresses as strings, which are
-   * never split or compared in Java, so it has no collation.
+   * Pseudo column for non-splittable planned ranges whose bounds have type {@code valueClass}.
+   * Values are never split or compared in Java, so type-specific splitting metadata (collation,
+   * scale, step size, precision) is not required.
    */
-  static PartitionColumn physicalChunkColumn() {
+  static PartitionColumn plannedRangeColumn(Class<?> valueClass) {
     return builder()
-        .setColumnName(PHYSICAL_CHUNK_COLUMN_NAME)
-        .setColumnClass(String.class)
-        .setColumnTypeName(PHYSICAL_CHUNK_COLUMN_TYPE)
+        .setColumnName(PLANNED_RANGE_COLUMN_NAME)
+        .setColumnClass(valueClass)
+        .setColumnTypeName(PLANNED_RANGE_COLUMN_TYPE)
         .build();
   }
 
-  /** True if this is the pseudo column of physical chunk ranges. */
-  boolean isPhysicalChunkColumn() {
-    return PHYSICAL_CHUNK_COLUMN_TYPE.equals(columnTypeName())
-        && PHYSICAL_CHUNK_COLUMN_NAME.equals(columnName());
+  /** True if this is the pseudo column of a non-splittable planned range. */
+  boolean isPlannedRangeColumn() {
+    return PLANNED_RANGE_COLUMN_TYPE.equals(columnTypeName())
+        && PLANNED_RANGE_COLUMN_NAME.equals(columnName());
   }
 
   public static Builder builder() {
@@ -127,15 +128,16 @@ public abstract class PartitionColumn implements Serializable {
 
     public PartitionColumn build() {
       PartitionColumn partitionColumn = this.autoBuild();
+      if (partitionColumn.isPlannedRangeColumn()) {
+        return partitionColumn;
+      }
 
       boolean isBit = BIT_TYPE.equalsIgnoreCase(partitionColumn.columnTypeName());
-      // Physical chunk addresses are strings that are never split in Java, so need no collation.
-      boolean noCollationNeeded = isBit || partitionColumn.isPhysicalChunkColumn();
 
       Preconditions.checkState(
           (partitionColumn.columnClass() == String.class
-                  && (partitionColumn.stringCollation() != null || noCollationNeeded)
-                  && (partitionColumn.stringMaxLength() != null || noCollationNeeded))
+                  && (partitionColumn.stringCollation() != null || isBit)
+                  && (partitionColumn.stringMaxLength() != null || isBit))
               || (partitionColumn.columnClass() != String.class
                   && partitionColumn.stringCollation() == null
                   && partitionColumn.stringMaxLength() == null),
