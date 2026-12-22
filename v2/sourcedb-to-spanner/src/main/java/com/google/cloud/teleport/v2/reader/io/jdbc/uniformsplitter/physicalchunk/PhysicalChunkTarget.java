@@ -23,6 +23,12 @@ import javax.annotation.Nullable;
 /**
  * Sizing rules for the physical chunks of a table.
  *
+ * <p>Chunk size bounds ({@link #minChunkBytes()}, {@link #targetChunkBytes()}, {@link
+ * #maxChunkBytes()}) are defined by each source dialect adapter (because optimal read sizes and
+ * long-query limits depend on the source database). The chunk cap ({@link #DEFAULT_MAX_CHUNKS}) and
+ * optional {@link #numPartitions()} hint belong to the pipeline and are applied via {@link
+ * #withPipelineLimits(Long)}.
+ *
  * <p>The chunk size is computed from the table's real allocated size ({@code totalBytes}), as in
  * {@link #chunkBytes(long)}:
  *
@@ -38,16 +44,7 @@ import javax.annotation.Nullable;
 @AutoValue
 public abstract class PhysicalChunkTarget implements Serializable {
 
-  /** 32 MB: about 16 to 18 seconds of reading per chunk. */
-  public static final long DEFAULT_TARGET_CHUNK_BYTES = 32L * 1024 * 1024;
-
-  /** 1 MB: below this, reads lose the benefit of large sequential reads. */
-  public static final long DEFAULT_MIN_CHUNK_BYTES = 1024L * 1024;
-
-  /** 256 MB: about 2 minutes of reading per chunk, well under the default undo retention. */
-  public static final long DEFAULT_MAX_CHUNK_BYTES = 256L * 1024 * 1024;
-
-  /** Guardrail on the number of chunks (work items) per table. */
+  /** Pipeline guardrail on the number of chunks (work items) per table. */
   public static final long DEFAULT_MAX_CHUNKS = 500_000L;
 
   public abstract long targetChunkBytes();
@@ -77,13 +74,6 @@ public abstract class PhysicalChunkTarget implements Serializable {
     return a / b + (a % b == 0 ? 0 : 1);
   }
 
-  /** Default sizing, with an optional numPartitions hint ({@code null} or not positive: unset). */
-  public static PhysicalChunkTarget withNumPartitions(@Nullable Long numPartitions) {
-    return builder()
-        .setNumPartitions((numPartitions != null && numPartitions > 0) ? numPartitions : null)
-        .build();
-  }
-
   /**
    * Returns a copy of these source chunk sizes with the pipeline's chunk cap ({@link
    * #DEFAULT_MAX_CHUNKS}) and the given {@code numPartitions} hint ({@code null} or not positive:
@@ -98,11 +88,13 @@ public abstract class PhysicalChunkTarget implements Serializable {
 
   public abstract Builder toBuilder();
 
+  /**
+   * Returns a builder with pipeline defaults ({@link #DEFAULT_MAX_CHUNKS} and unset {@code
+   * numPartitions}). Callers must explicitly set source-specific {@code minChunkBytes}, {@code
+   * targetChunkBytes}, and {@code maxChunkBytes}.
+   */
   public static Builder builder() {
     return new AutoValue_PhysicalChunkTarget.Builder()
-        .setTargetChunkBytes(DEFAULT_TARGET_CHUNK_BYTES)
-        .setMinChunkBytes(DEFAULT_MIN_CHUNK_BYTES)
-        .setMaxChunkBytes(DEFAULT_MAX_CHUNK_BYTES)
         .setMaxChunks(DEFAULT_MAX_CHUNKS)
         .setNumPartitions(null);
   }

@@ -31,6 +31,7 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.ResourceUtils;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
@@ -558,7 +559,11 @@ public class PostgreSQLDialectAdapterTest {
 
     // 3. Assert that getBoundaryQuery correctly wraps this discovered UUID column in optimized
     // subqueries
-    assertThat(adapter.getBoundaryQuery("my_schema.table1", ImmutableList.of(), "col_uuid"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("my_schema.table1", ImmutableList.of()), partitionColumn)
+                .sql())
         .isEqualTo(
             "SELECT (SELECT col_uuid FROM my_schema.table1 ORDER BY col_uuid ASC NULLS LAST LIMIT 1), "
                 + "(SELECT col_uuid FROM my_schema.table1 ORDER BY col_uuid DESC NULLS LAST LIMIT 1)");
@@ -566,8 +571,11 @@ public class PostgreSQLDialectAdapterTest {
     // 3b. Assert that getBoundaryQuery generates correct partitioned query for UUID column (using
     // CTE with subqueries)
     assertThat(
-            adapter.getBoundaryQuery(
-                "my_schema.table1", ImmutableList.of("parent_col"), "col_uuid"))
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("my_schema.table1", ImmutableList.of("parent_col")),
+                    partitionColumn)
+                .sql())
         .isEqualTo(
             "WITH filtered_uuid AS NOT MATERIALIZED (SELECT col_uuid FROM my_schema.table1 "
                 + "WHERE ((? = FALSE) OR (parent_col >= ? AND (parent_col < ? OR (? = TRUE AND parent_col = ?))))) "
@@ -643,7 +651,11 @@ public class PostgreSQLDialectAdapterTest {
 
     // 3. Assert that getBoundaryQuery correctly wraps this discovered BIT column in optimized
     // subqueries
-    assertThat(adapter.getBoundaryQuery("my_schema.table1", ImmutableList.of(), "col_bit"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("my_schema.table1", ImmutableList.of()), partitionColumn)
+                .sql())
         .isEqualTo(
             "SELECT (SELECT col_bit FROM my_schema.table1 ORDER BY col_bit ASC NULLS LAST LIMIT 1), "
                 + "(SELECT col_bit FROM my_schema.table1 ORDER BY col_bit DESC NULLS LAST LIMIT 1)");
@@ -651,7 +663,11 @@ public class PostgreSQLDialectAdapterTest {
     // 3b. Assert that getBoundaryQuery generates correct partitioned query for BIT column (using
     // CTE with subqueries)
     assertThat(
-            adapter.getBoundaryQuery("my_schema.table1", ImmutableList.of("parent_col"), "col_bit"))
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("my_schema.table1", ImmutableList.of("parent_col")),
+                    partitionColumn)
+                .sql())
         .isEqualTo(
             "WITH filtered_uuid AS NOT MATERIALIZED (SELECT col_bit FROM my_schema.table1 "
                 + "WHERE ((? = FALSE) OR (parent_col >= ? AND (parent_col < ? OR (? = TRUE AND parent_col = ?))))) "
@@ -740,70 +756,128 @@ public class PostgreSQLDialectAdapterTest {
 
   @Test
   public void testBoundaryQuery() {
-    assertThat(adapter.getBoundaryQuery("my_schema.table1", ImmutableList.of(), "id"))
+    TableSplitSpecification emptyColsSpec = columnRangeSpec("my_schema.table1", ImmutableList.of());
+    TableSplitSpecification withColsSpec =
+        columnRangeSpec("my_schema.table1", ImmutableList.of("col1", "col2"));
+    assertThat(adapter.getBoundaryQuery(emptyColsSpec, partitionCol("id")).sql())
         .isEqualTo("SELECT MIN(id), MAX(id) FROM my_schema.table1");
-    assertThat(adapter.getBoundaryQuery("my_schema.table1", ImmutableList.of("col1", "col2"), "id"))
+    assertThat(adapter.getBoundaryQuery(withColsSpec, partitionCol("id")).sql())
         .isEqualTo(
             "SELECT MIN(id), MAX(id) FROM my_schema.table1 "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
+
+    PhysicalChunkMetadata metadata =
+        PhysicalChunkMetadata.create(
+            PhysicalChunkTable.builder().setOwner("my_schema").setTableName("table1").build(),
+            samplePhysicalChunkTarget());
+    TableSplitSpecification physicalSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(emptyColsSpec.tableIdentifier())
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(metadata)
+            .build();
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
+    assertThrows(
+        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(withColsSpec, metadata));
   }
 
   @Test
   public void testBoundaryQueryForParentTable() throws Exception {
     populateParentTableCache("my_parent_table");
-    assertThat(adapter.getBoundaryQuery("my_parent_table", ImmutableList.of(), "id"))
+    PartitionColumn idCol = partitionCol("id");
+    assertThat(
+            adapter
+                .getBoundaryQuery(columnRangeSpec("my_parent_table", ImmutableList.of()), idCol)
+                .sql())
         .isEqualTo("SELECT MIN(id), MAX(id) FROM ONLY my_parent_table");
-    assertThat(adapter.getBoundaryQuery("my_parent_table", ImmutableList.of("col1", "col2"), "id"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("my_parent_table", ImmutableList.of("col1", "col2")), idCol)
+                .sql())
         .isEqualTo(
             "SELECT MIN(id), MAX(id) FROM ONLY my_parent_table "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
 
     // Test that the adapter correctly matches quoted identifiers passed from JdbcIoWrapper
-    assertThat(adapter.getBoundaryQuery("\"my_parent_table\"", ImmutableList.of(), "id"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(columnRangeSpec("\"my_parent_table\"", ImmutableList.of()), idCol)
+                .sql())
         .isEqualTo("SELECT MIN(id), MAX(id) FROM ONLY \"my_parent_table\"");
     assertThat(
-            adapter.getBoundaryQuery("\"my_parent_table\"", ImmutableList.of("col1", "col2"), "id"))
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("\"my_parent_table\"", ImmutableList.of("col1", "col2")), idCol)
+                .sql())
         .isEqualTo(
             "SELECT MIN(id), MAX(id) FROM ONLY \"my_parent_table\" "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
 
     // Test that the adapter correctly matches schema-qualified quoted identifiers
-    assertThat(adapter.getBoundaryQuery("\"public\".\"my_parent_table\"", ImmutableList.of(), "id"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("\"public\".\"my_parent_table\"", ImmutableList.of()), idCol)
+                .sql())
         .isEqualTo("SELECT MIN(id), MAX(id) FROM ONLY \"public\".\"my_parent_table\"");
     assertThat(
-            adapter.getBoundaryQuery(
-                "\"public\".\"my_parent_table\"", ImmutableList.of("col1", "col2"), "id"))
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec(
+                        "\"public\".\"my_parent_table\"", ImmutableList.of("col1", "col2")),
+                    idCol)
+                .sql())
         .isEqualTo(
             "SELECT MIN(id), MAX(id) FROM ONLY \"public\".\"my_parent_table\" "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
 
     // Test that the adapter correctly matches schema-qualified unquoted identifiers
-    assertThat(adapter.getBoundaryQuery("public.my_parent_table", ImmutableList.of(), "id"))
+    assertThat(
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("public.my_parent_table", ImmutableList.of()), idCol)
+                .sql())
         .isEqualTo("SELECT MIN(id), MAX(id) FROM ONLY public.my_parent_table");
     assertThat(
-            adapter.getBoundaryQuery(
-                "public.my_parent_table", ImmutableList.of("col1", "col2"), "id"))
+            adapter
+                .getBoundaryQuery(
+                    columnRangeSpec("public.my_parent_table", ImmutableList.of("col1", "col2")),
+                    idCol)
+                .sql())
         .isEqualTo(
             "SELECT MIN(id), MAX(id) FROM ONLY public.my_parent_table "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
   }
 
+  private static PhysicalChunkTarget samplePhysicalChunkTarget() {
+    return PhysicalChunkTarget.builder()
+        .setMinChunkBytes(1024L * 1024L)
+        .setTargetChunkBytes(32L * 1024L * 1024L)
+        .setMaxChunkBytes(256L * 1024L * 1024L)
+        .build();
+  }
+
+  private static PartitionColumn partitionCol(String colName) {
+    return PartitionColumn.builder()
+        .setColumnName(colName)
+        .setColumnClass(Long.class)
+        .setColumnTypeName("bigint")
+        .build();
+  }
+
   private static TableSplitSpecification columnRangeSpec(
       String tableName, ImmutableList<String> columnNames) {
     ImmutableList<PartitionColumn> columns =
         columnNames.stream()
-            .map(
-                col ->
-                    PartitionColumn.builder()
-                        .setColumnName(col)
-                        .setColumnClass(Long.class)
-                        .setColumnTypeName("bigint")
-                        .build())
+            .map(PostgreSQLDialectAdapterTest::partitionCol)
             .collect(ImmutableList.toImmutableList());
     return TableSplitSpecification.builder()
         .setTableIdentifier(
@@ -839,7 +913,8 @@ public class PostgreSQLDialectAdapterTest {
                     PhysicalChunkTable.builder()
                         .setOwner("my_schema")
                         .setTableName("table1")
-                        .build()))
+                        .build(),
+                    samplePhysicalChunkTarget()))
             .build();
     assertThrows(
         UnsupportedOperationException.class, () -> adapter.getReadQuery(physicalSpec, null));

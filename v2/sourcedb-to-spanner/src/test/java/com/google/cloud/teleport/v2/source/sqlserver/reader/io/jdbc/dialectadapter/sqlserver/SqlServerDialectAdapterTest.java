@@ -27,6 +27,7 @@ import com.google.cloud.teleport.v2.reader.io.exception.SchemaDiscoveryException
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
@@ -59,6 +60,36 @@ public class SqlServerDialectAdapterTest {
 
   private JdbcSchemaReference sourceSchemaReference;
   private SqlServerDialectAdapter adapter;
+
+  private static PhysicalChunkTarget samplePhysicalChunkTarget() {
+    return PhysicalChunkTarget.builder()
+        .setMinChunkBytes(1024L * 1024L)
+        .setTargetChunkBytes(32L * 1024L * 1024L)
+        .setMaxChunkBytes(256L * 1024L * 1024L)
+        .build();
+  }
+
+  private static PartitionColumn partitionCol(String colName) {
+    return PartitionColumn.builder()
+        .setColumnName(colName)
+        .setColumnClass(Long.class)
+        .setColumnTypeName("bigint")
+        .build();
+  }
+
+  private static TableSplitSpecification columnRangeSpec(
+      String tableName, ImmutableList<String> columnNames) {
+    ImmutableList<PartitionColumn> columns =
+        columnNames.stream()
+            .map(SqlServerDialectAdapterTest::partitionCol)
+            .collect(ImmutableList.toImmutableList());
+    return TableSplitSpecification.builder()
+        .setTableIdentifier(
+            TableIdentifier.builder().setDataSourceId("ds").setTableName(tableName).build())
+        .setPartitionColumns(columns)
+        .setApproxRowCount(100L)
+        .build();
+  }
 
   @Before
   public void setUp() {
@@ -141,7 +172,10 @@ public class SqlServerDialectAdapterTest {
     // Verify BIT column discovered in discoverTableSchema triggers custom CAST(... AS BIGINT) in
     // getBoundaryQuery
     String boundaryQueryBit =
-        adapter.getBoundaryQuery("table1", ImmutableList.of("col_varchar"), "col_bit");
+        adapter
+            .getBoundaryQuery(
+                columnRangeSpec("table1", ImmutableList.of("col_varchar")), partitionCol("col_bit"))
+            .sql();
     assertThat(boundaryQueryBit).contains("CAST(col_bit AS BIGINT)");
   }
 
@@ -245,15 +279,33 @@ public class SqlServerDialectAdapterTest {
     assertEquals(IndexType.BINARY, infoList.get(8).indexType());
     assertEquals(IndexType.OTHER, infoList.get(9).indexType());
 
-    String boundaryQueryRegular = adapter.getBoundaryQuery("table1", ImmutableList.of(), "col_str");
+    TableSplitSpecification table1Spec = columnRangeSpec("table1", ImmutableList.of());
+    String boundaryQueryRegular =
+        adapter.getBoundaryQuery(table1Spec, partitionCol("col_str")).sql();
     assertEquals("SELECT MIN(col_str), MAX(col_str) FROM table1", boundaryQueryRegular);
 
     String boundaryQueryOtherTable =
-        adapter.getBoundaryQuery("other_table", ImmutableList.of(), "other_col");
+        adapter
+            .getBoundaryQuery(
+                columnRangeSpec("other_table", ImmutableList.of()), partitionCol("other_col"))
+            .sql();
     assertEquals("SELECT MIN(other_col), MAX(other_col) FROM other_table", boundaryQueryOtherTable);
 
-    String boundaryQueryNull = adapter.getBoundaryQuery(null, ImmutableList.of(), null);
-    assertEquals("SELECT MIN(null), MAX(null) FROM null", boundaryQueryNull);
+    PhysicalChunkMetadata metadata =
+        PhysicalChunkMetadata.create(
+            PhysicalChunkTable.builder().setOwner("dbo").setTableName("table1").build(),
+            samplePhysicalChunkTarget());
+    TableSplitSpecification physicalSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(table1Spec.tableIdentifier())
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(metadata)
+            .build();
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
+    assertThrows(
+        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(table1Spec, metadata));
   }
 
   @Test
@@ -299,7 +351,8 @@ public class SqlServerDialectAdapterTest {
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
             .setSplitMetadata(
                 PhysicalChunkMetadata.create(
-                    PhysicalChunkTable.builder().setOwner("dbo").setTableName("table1").build()))
+                    PhysicalChunkTable.builder().setOwner("dbo").setTableName("table1").build(),
+                    samplePhysicalChunkTarget()))
             .build();
     assertThrows(
         UnsupportedOperationException.class, () -> adapter.getReadQuery(physicalSpec, null));

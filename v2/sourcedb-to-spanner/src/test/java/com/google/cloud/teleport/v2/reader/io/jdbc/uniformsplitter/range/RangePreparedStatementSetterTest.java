@@ -23,6 +23,7 @@ import static org.mockito.Mockito.verify;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter;
 import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter.MySqlVersion;
 import com.google.cloud.teleport.v2.source.postgres.reader.io.jdbc.dialectadapter.postgresql.PostgreSQLDialectAdapter;
@@ -170,7 +171,12 @@ public class RangePreparedStatementSetterTest {
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
             .setSplitMetadata(
                 PhysicalChunkMetadata.create(
-                    PhysicalChunkTable.builder().setOwner("HR").setTableName("t").build()))
+                    PhysicalChunkTable.builder().setOwner("HR").setTableName("t").build(),
+                    PhysicalChunkTarget.builder()
+                        .setMinChunkBytes(1024L * 1024)
+                        .setTargetChunkBytes(32L * 1024 * 1024)
+                        .setMaxChunkBytes(256L * 1024 * 1024)
+                        .build()))
             .build();
     Range chunk = Range.forPhysicalChunk(tableId, "A", "B", 0);
     UniformSplitterDBAdapter adapter = mock(UniformSplitterDBAdapter.class);

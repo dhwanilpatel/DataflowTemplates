@@ -30,6 +30,8 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.rowmapper.JdbcSourceRowMapper;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
@@ -649,23 +651,29 @@ public class PostgreSQLDialectAdapter implements DialectAdapter {
    * Get query for the prepared statement to get min and max of a given column, optionally in the
    * context of a parent range.
    *
-   * @param tableName name of the table to read.
-   * @param partitionColumns if not-empty, partition columns. Set empty for first column of
-   *     partitioning.
-   * @param colName the column to evaluate for boundaries.
-   * @return The optimized SQL string.
+   * @param tableSplitSpecification split specification for the table to read.
+   * @param target boundary target (a {@link PartitionColumn} for column-range splitting).
+   * @return The optimized boundary query.
    */
   @Override
-  public String getBoundaryQuery(
-      String tableName, ImmutableList<String> partitionColumns, String colName) {
+  public BoundaryQuery getBoundaryQuery(
+      TableSplitSpecification tableSplitSpecification, BoundaryTarget target) {
+    PartitionColumn targetColumn =
+        UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(tableSplitSpecification, target);
+    ImmutableList<String> partitionColumns =
+        UniformSplitterDBAdapter.getColumnRangePartitionColumns(tableSplitSpecification, null);
+    String tableName = tableSplitSpecification.tableIdentifier().tableName();
+    String colName = targetColumn.columnName();
     String extractionTableName = getExtractionTableName(tableName);
     if (customBoundaryQueryColumnKeys.contains(new ColumnKey(tableName, colName))) {
-      return getCustomBoundaryQuery(extractionTableName, partitionColumns, colName);
+      return BoundaryQuery.ofSql(
+          getCustomBoundaryQuery(extractionTableName, partitionColumns, colName));
     }
 
-    return addWhereClause(
-        String.format("SELECT MIN(%s), MAX(%s) FROM %s", colName, colName, extractionTableName),
-        partitionColumns);
+    return BoundaryQuery.ofSql(
+        addWhereClause(
+            String.format("SELECT MIN(%s), MAX(%s) FROM %s", colName, colName, extractionTableName),
+            partitionColumns));
   }
 
   /**

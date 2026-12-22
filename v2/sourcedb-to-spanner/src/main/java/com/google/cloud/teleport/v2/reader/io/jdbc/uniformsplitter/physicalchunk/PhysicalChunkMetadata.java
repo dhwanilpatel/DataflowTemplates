@@ -47,8 +47,4 @@ public abstract class PhysicalChunkMetadata implements SplitMetadata {
   public static PhysicalChunkMetadata create(PhysicalChunkTable table, PhysicalChunkTarget target) {
     return new AutoValue_PhysicalChunkMetadata(table, target);
   }
-
-  public static PhysicalChunkMetadata create(PhysicalChunkTable table) {
-    return create(table, PhysicalChunkTarget.withNumPartitions(null));
-  }
 }

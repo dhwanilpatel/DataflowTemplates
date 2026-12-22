@@ -15,10 +15,9 @@
  */
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter;
 
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkBoundaryQuery;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryExtractorFactory;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
@@ -65,13 +64,20 @@ public interface UniformSplitterDBAdapter extends Serializable {
       String tableName, ImmutableList<String> partitionColumns, long timeoutMillis);
 
   /**
-   * Get query for the prepared statement to get min and max of a given column, optionally in the
-   * context of a parent range.
+   * Returns the query to compute boundaries or split points for a table according to its {@link
+   * TableSplitSpecification#splitStrategy()}.
    *
-   * @param tableName name of the table to read.
-   * @param partitionColumns partition columns.
+   * <p>Implementations must support {@link SplitStrategy#COLUMN_RANGE} (where {@code target} is the
+   * {@link PartitionColumn} whose min/max bounds are queried) and throw {@link
+   * UnsupportedOperationException} for strategies they do not support.
+   *
+   * @param tableSplitSpecification split specification for the table.
+   * @param target strategy-specific boundary target (a {@link PartitionColumn} for {@link
+   *     SplitStrategy#COLUMN_RANGE}).
+   * @return boundary query (SQL plus optional static bind values and non-empty probe SQL).
    */
-  String getBoundaryQuery(String tableName, ImmutableList<String> partitionColumns, String colName);
+  BoundaryQuery getBoundaryQuery(
+      TableSplitSpecification tableSplitSpecification, BoundaryTarget target);
 
   /**
    * Check if a given {@link SQLException} is a timeout. The implementation needs to check for
@@ -202,18 +208,25 @@ public interface UniformSplitterDBAdapter extends Serializable {
   }
 
   /**
-   * Queries to plan the physical chunks of a table that {@code
-   * DialectAdapter#discoverSplitMetadata} reported with {@link SplitStrategy#PHYSICAL_CHUNK}. Core
-   * reader code executes these queries; see {@link PhysicalChunkBoundaryQuery} for the contract.
-   *
-   * @param table what discovery found about the table.
-   * @param target chunk sizing rules. The query must size chunks as in {@link
-   *     PhysicalChunkTarget#chunkBytes(long)}.
-   * @return queries to plan the table's chunks.
+   * Validates that {@code tableSplitSpecification} uses {@link SplitStrategy#COLUMN_RANGE} and that
+   * {@code target} is a {@link PartitionColumn}, returning that {@link PartitionColumn}. Shared
+   * helper for dialect implementations of {@link #getBoundaryQuery(TableSplitSpecification,
+   * BoundaryTarget)}.
    */
-  default PhysicalChunkBoundaryQuery getPhysicalChunkBoundaryQuery(
-      PhysicalChunkTable table, PhysicalChunkTarget target) {
-    throw new UnsupportedOperationException("Physical chunks are not supported by this dialect");
+  static PartitionColumn requireColumnRangeBoundaryTarget(
+      TableSplitSpecification tableSplitSpecification, BoundaryTarget target) {
+    if (tableSplitSpecification.splitStrategy() != SplitStrategy.COLUMN_RANGE) {
+      throw new UnsupportedOperationException(
+          "Split strategy "
+              + tableSplitSpecification.splitStrategy()
+              + " is not supported by this dialect");
+    }
+    Preconditions.checkArgument(
+        target instanceof PartitionColumn,
+        "Expected PartitionColumn boundary target for column-range table %s, got %s",
+        tableSplitSpecification.tableIdentifier(),
+        target);
+    return (PartitionColumn) target;
   }
 
   default LocalTime extractBoundaryLocalTime(ResultSet rs, int index) throws SQLException {

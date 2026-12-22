@@ -144,11 +144,19 @@ public class PhysicalChunkRangeTest {
                 .build());
   }
 
+  private static PhysicalChunkTarget sampleSourceTarget() {
+    return PhysicalChunkTarget.builder()
+        .setMinChunkBytes(1024L * 1024)
+        .setTargetChunkBytes(32L * 1024 * 1024)
+        .setMaxChunkBytes(256L * 1024 * 1024)
+        .build();
+  }
+
   @Test
   public void testTableSplitSpecification_physicalChunk() {
     PhysicalChunkTable table =
         PhysicalChunkTable.builder().setOwner("HR").setTableName("T").setApproxBytes(42L).build();
-    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table);
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table, sampleSourceTarget());
 
     // Non-column-range tables do not need partitionColumns or approxRowCount.
     TableSplitSpecification spec =
@@ -165,7 +173,7 @@ public class PhysicalChunkRangeTest {
     assertThat(spec.splitMetadata()).isEqualTo(metadata);
 
     PhysicalChunkMetadata customMetadata =
-        PhysicalChunkMetadata.create(table, PhysicalChunkTarget.withNumPartitions(16L));
+        PhysicalChunkMetadata.create(table, sampleSourceTarget().withPipelineLimits(16L));
     TableSplitSpecification specWithTarget =
         spec.toBuilder().setSplitMetadata(customMetadata).build();
     assertThat(specWithTarget.splitMetadata()).isEqualTo(customMetadata);
@@ -184,7 +192,7 @@ public class PhysicalChunkRangeTest {
   public void testTableSplitSpecification_validation() {
     PhysicalChunkTable table =
         PhysicalChunkTable.builder().setOwner("HR").setTableName("T").build();
-    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table);
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table, sampleSourceTarget());
     SplitMetadata mismatchedMetadata = () -> SplitStrategy.COLUMN_RANGE;
     Range initialRange =
         Range.<Long>builder()

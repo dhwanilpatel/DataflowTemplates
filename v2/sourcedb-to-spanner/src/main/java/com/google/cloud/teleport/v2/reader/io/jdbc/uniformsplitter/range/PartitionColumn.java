@@ -20,14 +20,13 @@ import static com.google.cloud.teleport.v2.reader.io.jdbc.JdbcCommonConstants.BI
 import com.google.auto.value.AutoValue;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.stringmapper.CollationReference;
 import com.google.common.base.Preconditions;
-import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.Duration;
 import javax.annotation.Nullable;
 
 /** Details about a partition column. */
 @AutoValue
-public abstract class PartitionColumn implements Serializable {
+public abstract class PartitionColumn implements BoundaryTarget {
 
   /**
    * @return name of the column.

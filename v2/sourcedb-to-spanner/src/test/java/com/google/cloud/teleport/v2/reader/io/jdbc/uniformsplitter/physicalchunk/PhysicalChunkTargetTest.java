@@ -21,6 +21,7 @@ import static org.junit.Assert.assertThrows;
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
@@ -35,45 +36,66 @@ import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 import org.mockito.Mockito;
 
-/** Tests for {@link PhysicalChunkTarget}. */
+/** Tests for {@link PhysicalChunkTarget}, {@link PhysicalChunkMetadata}, and adapter defaults. */
 @RunWith(JUnit4.class)
 public class PhysicalChunkTargetTest {
 
   private static final long MB = 1024L * 1024;
   private static final long TB = 1024L * 1024 * MB;
 
+  private static PhysicalChunkTarget sampleSourceTarget() {
+    return PhysicalChunkTarget.builder()
+        .setMinChunkBytes(MB)
+        .setTargetChunkBytes(32 * MB)
+        .setMaxChunkBytes(256 * MB)
+        .build();
+  }
+
   @Test
-  public void testDefaults() {
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+  public void testPipelineDefaultsAndExplicitSourceSizes() {
+    PhysicalChunkTarget target = sampleSourceTarget();
 
     assertThat(target.targetChunkBytes()).isEqualTo(32 * MB);
     assertThat(target.minChunkBytes()).isEqualTo(MB);
     assertThat(target.maxChunkBytes()).isEqualTo(256 * MB);
-    assertThat(target.maxChunks()).isEqualTo(500_000L);
+    assertThat(target.maxChunks()).isEqualTo(PhysicalChunkTarget.DEFAULT_MAX_CHUNKS);
     assertThat(target.numPartitions()).isNull();
   }
 
   @Test
-  public void testNonPositiveNumPartitionsIsUnset() {
-    assertThat(PhysicalChunkTarget.withNumPartitions(0L).numPartitions()).isNull();
-    assertThat(PhysicalChunkTarget.withNumPartitions(-1L).numPartitions()).isNull();
-    assertThat(PhysicalChunkTarget.withNumPartitions(7L).numPartitions()).isEqualTo(7L);
+  public void testSourceSizesAreRequired() {
+    assertThrows(IllegalStateException.class, () -> PhysicalChunkTarget.builder().build());
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            PhysicalChunkTarget.builder()
+                .setMinChunkBytes(MB)
+                .setTargetChunkBytes(32 * MB)
+                .build());
   }
 
   @Test
-  public void testChunkBytes_defaultTarget() {
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+  public void testNonPositiveNumPartitionsIsUnset() {
+    PhysicalChunkTarget base = sampleSourceTarget();
+    assertThat(base.withPipelineLimits(0L).numPartitions()).isNull();
+    assertThat(base.withPipelineLimits(-1L).numPartitions()).isNull();
+    assertThat(base.withPipelineLimits(7L).numPartitions()).isEqualTo(7L);
+  }
 
-    // Small and empty tables keep the default chunk size (a table under 32 MB is one chunk).
+  @Test
+  public void testChunkBytes_targetChunkSize() {
+    PhysicalChunkTarget target = sampleSourceTarget();
+
+    // Small and empty tables keep the target chunk size (a table under 32 MB is one chunk).
     assertThat(target.chunkBytes(0L)).isEqualTo(32 * MB);
     assertThat(target.chunkBytes(10 * MB)).isEqualTo(32 * MB);
-    // Up to about 16 TB, the default chunk size gives at most 500,000 chunks.
+    // Up to about 16 TB, the target chunk size gives at most 500,000 chunks.
     assertThat(target.chunkBytes(10 * TB)).isEqualTo(32 * MB);
   }
 
   @Test
   public void testChunkBytes_capGrowsChunksOfLargeTables() {
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+    PhysicalChunkTarget target = sampleSourceTarget();
 
     long chunkBytes = target.chunkBytes(20 * TB);
 
@@ -84,7 +106,7 @@ public class PhysicalChunkTargetTest {
 
   @Test
   public void testChunkBytes_capWinsOverMaxChunkSize() {
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+    PhysicalChunkTarget target = sampleSourceTarget();
 
     long chunkBytes = target.chunkBytes(200 * TB);
 
@@ -94,26 +116,25 @@ public class PhysicalChunkTargetTest {
 
   @Test
   public void testChunkBytes_numPartitionsIsAHintWithinLimits() {
+    PhysicalChunkTarget base = sampleSourceTarget();
     // 10 GB in 40 partitions: 256 MB chunks.
-    assertThat(PhysicalChunkTarget.withNumPartitions(40L).chunkBytes(10L * 1024 * MB))
-        .isEqualTo(256 * MB);
+    assertThat(base.withPipelineLimits(40L).chunkBytes(10L * 1024 * MB)).isEqualTo(256 * MB);
     // 1 TB in 10 partitions would be 100 GB chunks: kept at the 256 MB maximum.
-    assertThat(PhysicalChunkTarget.withNumPartitions(10L).chunkBytes(TB)).isEqualTo(256 * MB);
+    assertThat(base.withPipelineLimits(10L).chunkBytes(TB)).isEqualTo(256 * MB);
     // 10 MB in 1,000 partitions would be 10 KB chunks: kept at the 1 MB minimum.
-    assertThat(PhysicalChunkTarget.withNumPartitions(1000L).chunkBytes(10 * MB)).isEqualTo(MB);
+    assertThat(base.withPipelineLimits(1000L).chunkBytes(10 * MB)).isEqualTo(MB);
     // 1 GB in 64 partitions: 16 MB chunks.
-    assertThat(PhysicalChunkTarget.withNumPartitions(64L).chunkBytes(1024 * MB)).isEqualTo(16 * MB);
+    assertThat(base.withPipelineLimits(64L).chunkBytes(1024 * MB)).isEqualTo(16 * MB);
   }
 
   @Test
   public void testChunkBytes_largeTotalBytesDoesNotOverflow() {
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+    PhysicalChunkTarget target = sampleSourceTarget();
 
     long chunkBytes = target.chunkBytes(Long.MAX_VALUE);
     long expected = Long.MAX_VALUE / 500_000L + (Long.MAX_VALUE % 500_000L == 0 ? 0 : 1);
     assertThat(chunkBytes).isEqualTo(expected);
-    assertThat(PhysicalChunkTarget.withNumPartitions(2L).chunkBytes(Long.MAX_VALUE))
-        .isEqualTo(expected);
+    assertThat(target.withPipelineLimits(2L).chunkBytes(Long.MAX_VALUE)).isEqualTo(expected);
   }
 
   @Test
@@ -146,11 +167,6 @@ public class PhysicalChunkTargetTest {
   public void testPhysicalChunkMetadata_withMaxPartitionsHint() {
     PhysicalChunkTable table =
         PhysicalChunkTable.builder().setOwner("O").setTableName("T").setApproxBytes(1024L).build();
-    PhysicalChunkMetadata defaultMetadata = PhysicalChunkMetadata.create(table);
-    assertThat(defaultMetadata.splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
-    assertThat(defaultMetadata.table()).isEqualTo(table);
-    assertThat(defaultMetadata.target()).isEqualTo(PhysicalChunkTarget.withNumPartitions(null));
-
     PhysicalChunkTarget sourceDefaults =
         PhysicalChunkTarget.builder()
             .setMinChunkBytes(2 * MB)
@@ -158,8 +174,12 @@ public class PhysicalChunkTargetTest {
             .setMaxChunkBytes(128 * MB)
             .setMaxChunks(10L)
             .build();
-    PhysicalChunkMetadata updated =
-        PhysicalChunkMetadata.create(table, sourceDefaults).withMaxPartitionsHint(32L);
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table, sourceDefaults);
+    assertThat(metadata.splitStrategy()).isEqualTo(SplitStrategy.PHYSICAL_CHUNK);
+    assertThat(metadata.table()).isEqualTo(table);
+    assertThat(metadata.target()).isEqualTo(sourceDefaults);
+
+    PhysicalChunkMetadata updated = metadata.withMaxPartitionsHint(32L);
     assertThat(updated.table()).isEqualTo(table);
     assertThat(updated.target().targetChunkBytes()).isEqualTo(16 * MB);
     assertThat(updated.target().maxChunks()).isEqualTo(PhysicalChunkTarget.DEFAULT_MAX_CHUNKS);
@@ -197,12 +217,12 @@ public class PhysicalChunkTargetTest {
             .setBoundarySplitter(BoundarySplitterFactory.create(Long.class))
             .build();
     PhysicalChunkTable table = PhysicalChunkTable.builder().setOwner("O").setTableName("T").build();
-    PhysicalChunkTarget target = PhysicalChunkTarget.withNumPartitions(null);
+    PhysicalChunkMetadata metadata = PhysicalChunkMetadata.create(table, sampleSourceTarget());
     TableSplitSpecification physicalChunkSpec =
         TableSplitSpecification.builder()
             .setTableIdentifier(tableId)
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
-            .setSplitMetadata(PhysicalChunkMetadata.create(table, target))
+            .setSplitMetadata(metadata)
             .build();
     Range physicalChunkRange = Range.forPhysicalChunk(tableId, "A", "B", 0);
     PreparedStatement preparedStatement = Mockito.mock(PreparedStatement.class);
@@ -228,6 +248,16 @@ public class PhysicalChunkTargetTest {
             UniformSplitterDBAdapter.getColumnRangePartitionColumns(
                 physicalChunkSpec, physicalChunkRange));
 
+    assertThat(UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(columnRangeSpec, idCol))
+        .isEqualTo(idCol);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(columnRangeSpec, metadata));
+    assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(physicalChunkSpec, metadata));
+
     assertThrows(
         IllegalArgumentException.class,
         () ->
@@ -238,16 +268,17 @@ public class PhysicalChunkTargetTest {
         () ->
             adapter.setRangeQueryParameters(
                 physicalChunkSpec, physicalChunkRange, preparedStatement));
-
-    assertThrows(
-        UnsupportedOperationException.class,
-        () -> adapter.getPhysicalChunkBoundaryQuery(table, target));
   }
 
   @Test
   public void testBoundaryQueryCreate() {
-    PhysicalChunkBoundaryQuery query =
-        PhysicalChunkBoundaryQuery.create(
+    BoundaryQuery sqlOnly = BoundaryQuery.ofSql("SELECT MIN(id), MAX(id) FROM \"T\"");
+    assertThat(sqlOnly.sql()).isEqualTo("SELECT MIN(id), MAX(id) FROM \"T\"");
+    assertThat(sqlOnly.bindValues()).isEmpty();
+    assertThat(sqlOnly.nonEmptyProbeSql()).isNull();
+
+    BoundaryQuery query =
+        BoundaryQuery.create(
             "SELECT split_pt, total_bytes FROM layout WHERE owner = ?",
             ImmutableList.of("HR"),
             "SELECT 1 FROM \"T\" WHERE ROWNUM = 1");
@@ -261,17 +292,33 @@ public class PhysicalChunkTargetTest {
   public void testBuilderValidation() {
     assertThrows(
         IllegalStateException.class,
-        () -> PhysicalChunkTarget.builder().setMinChunkBytes(0L).build());
+        () ->
+            PhysicalChunkTarget.builder()
+                .setMinChunkBytes(0L)
+                .setTargetChunkBytes(32 * MB)
+                .setMaxChunkBytes(256 * MB)
+                .build());
     assertThrows(
         IllegalStateException.class,
-        () -> PhysicalChunkTarget.builder().setTargetChunkBytes(512 * MB).build());
+        () ->
+            PhysicalChunkTarget.builder()
+                .setMinChunkBytes(MB)
+                .setTargetChunkBytes(512 * MB)
+                .setMaxChunkBytes(256 * MB)
+                .build());
     assertThrows(
         IllegalStateException.class,
-        () -> PhysicalChunkTarget.builder().setMinChunkBytes(64 * MB).build());
-    assertThrows(
-        IllegalStateException.class, () -> PhysicalChunkTarget.builder().setMaxChunks(0L).build());
+        () ->
+            PhysicalChunkTarget.builder()
+                .setMinChunkBytes(64 * MB)
+                .setTargetChunkBytes(32 * MB)
+                .setMaxChunkBytes(256 * MB)
+                .build());
     assertThrows(
         IllegalStateException.class,
-        () -> PhysicalChunkTarget.builder().setNumPartitions(0L).build());
+        () -> sampleSourceTarget().toBuilder().setMaxChunks(0L).build());
+    assertThrows(
+        IllegalStateException.class,
+        () -> sampleSourceTarget().toBuilder().setNumPartitions(0L).build());
   }
 }

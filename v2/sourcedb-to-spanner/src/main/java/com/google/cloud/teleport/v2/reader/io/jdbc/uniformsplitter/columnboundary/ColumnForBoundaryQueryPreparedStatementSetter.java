@@ -16,11 +16,11 @@
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.columnboundary;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
-import com.google.cloud.teleport.v2.source.mysql.reader.io.jdbc.dialectadapter.mysql.MysqlDialectAdapter;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.sql.PreparedStatement;
@@ -63,7 +63,7 @@ public class ColumnForBoundaryQueryPreparedStatementSetter
    * @param element details of the column for which boundary is to be found.
    * @param preparedStatement the prepared statement.
    * @throws Exception coming form jdbc. Since this is in run-time, beam will retry the exception.
-   * @see MysqlDialectAdapter#getBoundaryQuery(String, ImmutableList, String)
+   * @see UniformSplitterDBAdapter#getBoundaryQuery(TableSplitSpecification, BoundaryTarget)
    */
   @Override
   public void setParameters(

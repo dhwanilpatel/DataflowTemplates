@@ -23,6 +23,7 @@ import static org.mockito.Mockito.when;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
@@ -97,7 +98,12 @@ public class QueryProviderImplTest {
             .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
             .setSplitMetadata(
                 PhysicalChunkMetadata.create(
-                    PhysicalChunkTable.builder().setOwner("HR").setTableName("chunkTable").build()))
+                    PhysicalChunkTable.builder().setOwner("HR").setTableName("chunkTable").build(),
+                    PhysicalChunkTarget.builder()
+                        .setMinChunkBytes(1024L * 1024)
+                        .setTargetChunkBytes(32L * 1024 * 1024)
+                        .setMaxChunkBytes(256L * 1024 * 1024)
+                        .build()))
             .build();
     Range chunk = Range.forPhysicalChunk(chunkTable, "A", "B", 1);
 

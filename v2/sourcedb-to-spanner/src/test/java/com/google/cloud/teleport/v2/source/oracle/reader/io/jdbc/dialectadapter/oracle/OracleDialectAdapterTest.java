@@ -25,6 +25,7 @@ import static org.mockito.Mockito.when;
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
@@ -383,6 +384,14 @@ public class OracleDialectAdapterTest {
     verify(mockMetaData).getTables(null, "APP_SCHEMA", null, new String[] {"TABLE"});
   }
 
+  private static PhysicalChunkTarget samplePhysicalChunkTarget() {
+    return PhysicalChunkTarget.builder()
+        .setMinChunkBytes(1024L * 1024L)
+        .setTargetChunkBytes(32L * 1024L * 1024L)
+        .setMaxChunkBytes(256L * 1024L * 1024L)
+        .build();
+  }
+
   @Test
   public void testGetReadQuery() {
     TableIdentifier tableId =
@@ -415,9 +424,58 @@ public class OracleDialectAdapterTest {
                     PhysicalChunkTable.builder()
                         .setOwner("TESTUSER")
                         .setTableName("CUSTOMERS")
-                        .build()))
+                        .build(),
+                    samplePhysicalChunkTarget()))
             .build();
     assertThrows(
         UnsupportedOperationException.class, () -> adapter.getReadQuery(physicalSpec, null));
+  }
+
+  @Test
+  public void testGetBoundaryQuery() {
+    TableIdentifier tableId =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("CUSTOMERS").build();
+    PartitionColumn idCol =
+        PartitionColumn.builder()
+            .setColumnName("ID")
+            .setColumnClass(Long.class)
+            .setColumnTypeName("NUMBER")
+            .build();
+    TableSplitSpecification emptyColsSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setPartitionColumns(ImmutableList.of())
+            .setApproxRowCount(100L)
+            .build();
+    TableSplitSpecification withIdSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setPartitionColumns(ImmutableList.of(idCol))
+            .setApproxRowCount(100L)
+            .build();
+
+    assertThat(adapter.getBoundaryQuery(emptyColsSpec, idCol).sql())
+        .isEqualTo("SELECT MIN(\"ID\"), MAX(\"ID\") FROM \"CUSTOMERS\"");
+    assertThat(adapter.getBoundaryQuery(withIdSpec, idCol).sql())
+        .isEqualTo(
+            "SELECT MIN(\"ID\"), MAX(\"ID\") FROM \"CUSTOMERS\" WHERE ((TO_CHAR(?) IN ('0',"
+                + " 'false', 'FALSE')) OR (\"ID\" >= ? AND (\"ID\" < ? OR (TO_CHAR(?) IN ('1',"
+                + " 'true', 'TRUE') AND \"ID\" = ?))))");
+
+    PhysicalChunkMetadata metadata =
+        PhysicalChunkMetadata.create(
+            PhysicalChunkTable.builder().setOwner("TESTUSER").setTableName("CUSTOMERS").build(),
+            samplePhysicalChunkTarget());
+    TableSplitSpecification physicalSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(metadata)
+            .build();
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
+    assertThrows(
+        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(withIdSpec, metadata));
   }
 }
