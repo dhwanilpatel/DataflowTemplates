@@ -44,7 +44,7 @@ public class PhysicalChunkRangeTest {
     Range last = Range.forPhysicalChunk(TABLE, "D", null, 2);
     Range only = Range.forPhysicalChunk(TABLE, null, null, 0);
 
-    assertThat(first.isPlannedRange()).isTrue();
+    assertThat(first.isPhysicalChunk()).isTrue();
     assertThat(first.tableIdentifier()).isEqualTo(TABLE);
     assertThat(first.start()).isNull();
     assertThat(first.end()).isEqualTo("B");
@@ -56,20 +56,9 @@ public class PhysicalChunkRangeTest {
     assertThat(last.isLast()).isTrue();
     assertThat(only.isFirst()).isTrue();
     assertThat(only.isLast()).isTrue();
-    assertThat(first.colName()).isEqualTo(PartitionColumn.PLANNED_RANGE_COLUMN_NAME);
+    assertThat(first.colName()).isEqualTo(PartitionColumn.PHYSICAL_CHUNK_COLUMN_NAME);
     assertThat(first.hasChildRange()).isFalse();
     assertThat(first.isUncounted()).isTrue();
-  }
-
-  @Test
-  public void testForPlannedRange_genericType() {
-    Range longRange = Range.forPlannedRange(TABLE, Long.class, 0L, 100L, 0);
-
-    assertThat(longRange.isPlannedRange()).isTrue();
-    assertThat(longRange.start()).isEqualTo(0L);
-    assertThat(longRange.end()).isEqualTo(100L);
-    assertThat(longRange.isSplittable(null)).isFalse();
-    assertThat(SerializableUtils.clone(longRange)).isEqualTo(longRange);
   }
 
   @Test
@@ -79,7 +68,7 @@ public class PhysicalChunkRangeTest {
   }
 
   @Test
-  public void testColumnRangeIsNotPlannedRange() {
+  public void testColumnRangeIsNotPhysicalChunk() {
     Range range =
         Range.<Integer>builder()
             .setTableIdentifier(TABLE)
@@ -91,7 +80,7 @@ public class PhysicalChunkRangeTest {
             .setBoundarySplitter(BoundarySplitterFactory.create(Integer.class))
             .build();
 
-    assertThat(range.isPlannedRange()).isFalse();
+    assertThat(range.isPhysicalChunk()).isFalse();
   }
 
   @Test
@@ -118,7 +107,7 @@ public class PhysicalChunkRangeTest {
 
     assertThat(copy).isEqualTo(chunk);
     assertThat(copy.hashCode()).isEqualTo(chunk.hashCode());
-    assertThat(copy.isPlannedRange()).isTrue();
+    assertThat(copy.isPhysicalChunk()).isTrue();
   }
 
   @Test
@@ -128,10 +117,10 @@ public class PhysicalChunkRangeTest {
   }
 
   @Test
-  public void testPlannedRangeColumnNeedsNoSplittingMetadata() {
-    PartitionColumn column = PartitionColumn.plannedRangeColumn(String.class);
+  public void testPhysicalChunkColumnNeedsNoCollation() {
+    PartitionColumn column = PartitionColumn.physicalChunkColumn();
 
-    assertThat(column.isPlannedRangeColumn()).isTrue();
+    assertThat(column.isPhysicalChunkColumn()).isTrue();
     assertThat(column.stringCollation()).isNull();
     // A real string column with the same type name still requires collation.
     assertThrows(
@@ -140,7 +129,7 @@ public class PhysicalChunkRangeTest {
             PartitionColumn.builder()
                 .setColumnName("name")
                 .setColumnClass(String.class)
-                .setColumnTypeName(PartitionColumn.PLANNED_RANGE_COLUMN_TYPE)
+                .setColumnTypeName(PartitionColumn.PHYSICAL_CHUNK_COLUMN_TYPE)
                 .build());
   }
 

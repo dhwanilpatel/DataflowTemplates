@@ -20,13 +20,14 @@ import static com.google.cloud.teleport.v2.reader.io.jdbc.JdbcCommonConstants.BI
 import com.google.auto.value.AutoValue;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.stringmapper.CollationReference;
 import com.google.common.base.Preconditions;
+import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.Duration;
 import javax.annotation.Nullable;
 
 /** Details about a partition column. */
 @AutoValue
-public abstract class PartitionColumn implements BoundaryTarget {
+public abstract class PartitionColumn implements Serializable {
 
   /**
    * @return name of the column.
@@ -66,31 +67,30 @@ public abstract class PartitionColumn implements BoundaryTarget {
   public abstract String columnTypeName();
 
   /**
-   * Column name used by the boundaries of non-splittable planned ranges (such as physical chunks or
-   * partition ranges). It is not a real table column.
+   * Column name used by the boundaries of physical chunk ranges (such as Oracle ROWID chunks). It
+   * is not a real table column.
    */
-  static final String PLANNED_RANGE_COLUMN_NAME = "__PLANNED_RANGE__";
+  static final String PHYSICAL_CHUNK_COLUMN_NAME = "__PHYSICAL_CHUNK__";
 
-  /** Column type name used by the boundaries of non-splittable planned ranges. */
-  static final String PLANNED_RANGE_COLUMN_TYPE = "planned_range";
+  /** Column type name used by the boundaries of physical chunk ranges. */
+  static final String PHYSICAL_CHUNK_COLUMN_TYPE = "physical_chunk";
 
   /**
-   * Pseudo column for non-splittable planned ranges whose bounds have type {@code valueClass}.
-   * Values are never split or compared in Java, so type-specific splitting metadata (collation,
-   * scale, step size, precision) is not required.
+   * Pseudo column for physical chunk ranges whose bounds are physical row addresses. Values are
+   * never split or compared in Java, so string collation metadata is not required.
    */
-  static PartitionColumn plannedRangeColumn(Class<?> valueClass) {
+  static PartitionColumn physicalChunkColumn() {
     return builder()
-        .setColumnName(PLANNED_RANGE_COLUMN_NAME)
-        .setColumnClass(valueClass)
-        .setColumnTypeName(PLANNED_RANGE_COLUMN_TYPE)
+        .setColumnName(PHYSICAL_CHUNK_COLUMN_NAME)
+        .setColumnClass(String.class)
+        .setColumnTypeName(PHYSICAL_CHUNK_COLUMN_TYPE)
         .build();
   }
 
-  /** True if this is the pseudo column of a non-splittable planned range. */
-  boolean isPlannedRangeColumn() {
-    return PLANNED_RANGE_COLUMN_TYPE.equals(columnTypeName())
-        && PLANNED_RANGE_COLUMN_NAME.equals(columnName());
+  /** True if this is the pseudo column of a physical chunk range. */
+  boolean isPhysicalChunkColumn() {
+    return PHYSICAL_CHUNK_COLUMN_TYPE.equals(columnTypeName())
+        && PHYSICAL_CHUNK_COLUMN_NAME.equals(columnName());
   }
 
   public static Builder builder() {
@@ -127,7 +127,7 @@ public abstract class PartitionColumn implements BoundaryTarget {
 
     public PartitionColumn build() {
       PartitionColumn partitionColumn = this.autoBuild();
-      if (partitionColumn.isPlannedRangeColumn()) {
+      if (partitionColumn.isPhysicalChunkColumn()) {
         return partitionColumn;
       }
 

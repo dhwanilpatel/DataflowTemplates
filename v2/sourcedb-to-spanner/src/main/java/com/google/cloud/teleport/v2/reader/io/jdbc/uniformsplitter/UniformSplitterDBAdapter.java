@@ -17,7 +17,6 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryExtractorFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
@@ -67,17 +66,19 @@ public interface UniformSplitterDBAdapter extends Serializable {
    * Returns the query to compute boundaries or split points for a table according to its {@link
    * TableSplitSpecification#splitStrategy()}.
    *
-   * <p>Implementations must support {@link SplitStrategy#COLUMN_RANGE} (where {@code target} is the
-   * {@link PartitionColumn} whose min/max bounds are queried) and throw {@link
+   * <p>Implementations must support {@link SplitStrategy#COLUMN_RANGE} (where {@code
+   * partitionColumn} is the column whose min/max bounds are queried) and throw {@link
    * UnsupportedOperationException} for strategies they do not support.
    *
    * @param tableSplitSpecification split specification for the table.
-   * @param target strategy-specific boundary target (a {@link PartitionColumn} for {@link
-   *     SplitStrategy#COLUMN_RANGE}).
+   * @param partitionColumn target partition column for {@link SplitStrategy#COLUMN_RANGE}, or
+   *     {@code null} for strategies whose boundary query does not target a single column (such as
+   *     {@link SplitStrategy#PHYSICAL_CHUNK}, which uses {@link
+   *     TableSplitSpecification#splitMetadata()}).
    * @return boundary query (SQL plus optional static bind values and non-empty probe SQL).
    */
   BoundaryQuery getBoundaryQuery(
-      TableSplitSpecification tableSplitSpecification, BoundaryTarget target);
+      TableSplitSpecification tableSplitSpecification, @Nullable PartitionColumn partitionColumn);
 
   /**
    * Check if a given {@link SQLException} is a timeout. The implementation needs to check for
@@ -126,32 +127,6 @@ public interface UniformSplitterDBAdapter extends Serializable {
   }
 
   /**
-   * Validates that {@code tableSplitSpecification} uses {@link SplitStrategy#COLUMN_RANGE} (and
-   * that {@code range}, if provided, is not a planned non-column range) and returns its partition
-   * column names. Shared helper for dialect implementations of {@link
-   * #getReadQuery(TableSplitSpecification, Range)}.
-   */
-  static ImmutableList<String> getColumnRangePartitionColumns(
-      TableSplitSpecification tableSplitSpecification, @Nullable Range range) {
-    if (tableSplitSpecification.splitStrategy() != SplitStrategy.COLUMN_RANGE) {
-      throw new UnsupportedOperationException(
-          "Split strategy "
-              + tableSplitSpecification.splitStrategy()
-              + " is not supported by this dialect");
-    }
-    if (range != null) {
-      Preconditions.checkArgument(
-          !range.isPlannedRange(),
-          "Got planned range %s for column-range table %s",
-          range,
-          tableSplitSpecification.tableIdentifier());
-    }
-    return tableSplitSpecification.partitionColumns().stream()
-        .map(PartitionColumn::columnName)
-        .collect(ImmutableList.toImmutableList());
-  }
-
-  /**
    * Binds {@link PreparedStatement} parameters for a range query (read or count) according to the
    * table's {@link TableSplitSpecification#splitStrategy()}.
    *
@@ -178,8 +153,8 @@ public interface UniformSplitterDBAdapter extends Serializable {
               + " is not supported by this dialect");
     }
     Preconditions.checkArgument(
-        !range.isPlannedRange(),
-        "Got planned range %s for column-range table %s",
+        !range.isPhysicalChunk(),
+        "Got physical chunk range %s for column-range table %s",
         range,
         tableSplitSpecification.tableIdentifier());
     ImmutableList<PartitionColumn> partitionColumns = tableSplitSpecification.partitionColumns();
@@ -205,28 +180,6 @@ public interface UniformSplitterDBAdapter extends Serializable {
       preparedStatement.setObject(parameterIdx++, false);
       preparedStatement.setObject(parameterIdx++, null);
     }
-  }
-
-  /**
-   * Validates that {@code tableSplitSpecification} uses {@link SplitStrategy#COLUMN_RANGE} and that
-   * {@code target} is a {@link PartitionColumn}, returning that {@link PartitionColumn}. Shared
-   * helper for dialect implementations of {@link #getBoundaryQuery(TableSplitSpecification,
-   * BoundaryTarget)}.
-   */
-  static PartitionColumn requireColumnRangeBoundaryTarget(
-      TableSplitSpecification tableSplitSpecification, BoundaryTarget target) {
-    if (tableSplitSpecification.splitStrategy() != SplitStrategy.COLUMN_RANGE) {
-      throw new UnsupportedOperationException(
-          "Split strategy "
-              + tableSplitSpecification.splitStrategy()
-              + " is not supported by this dialect");
-    }
-    Preconditions.checkArgument(
-        target instanceof PartitionColumn,
-        "Expected PartitionColumn boundary target for column-range table %s, got %s",
-        tableSplitSpecification.tableIdentifier(),
-        target);
-    return (PartitionColumn) target;
   }
 
   default LocalTime extractBoundaryLocalTime(ResultSet rs, int index) throws SQLException {

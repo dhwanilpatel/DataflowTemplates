@@ -918,9 +918,8 @@ public class MysqlDialectAdapterTest {
             .setSplitMetadata(metadata)
             .build();
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
-    assertThrows(IllegalArgumentException.class, () -> adapter.getBoundaryQuery(spec, metadata));
+        UnsupportedOperationException.class, () -> adapter.getBoundaryQuery(physicalSpec, null));
+    assertThrows(IllegalArgumentException.class, () -> adapter.getBoundaryQuery(spec, null));
   }
 
   @Test

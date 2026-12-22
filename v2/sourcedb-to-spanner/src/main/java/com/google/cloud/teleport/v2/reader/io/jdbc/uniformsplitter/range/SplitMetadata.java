@@ -15,6 +15,7 @@
  */
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range;
 
+import java.io.Serializable;
 import javax.annotation.Nullable;
 
 /**
@@ -22,11 +23,9 @@ import javax.annotation.Nullable;
  * the default {@link SplitStrategy#COLUMN_RANGE}.
  *
  * <p>Attached to {@link TableSplitSpecification#splitMetadata()} during discovery and consumed by
- * the dialect adapter when planning and reading ranges. Implements {@link BoundaryTarget} so it can
- * be passed directly to {@link
- * com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter#getBoundaryQuery}.
+ * the dialect adapter when planning and reading ranges.
  */
-public interface SplitMetadata extends BoundaryTarget {
+public interface SplitMetadata extends Serializable {
 
   /** The splitting strategy this metadata belongs to. */
   SplitStrategy splitStrategy();

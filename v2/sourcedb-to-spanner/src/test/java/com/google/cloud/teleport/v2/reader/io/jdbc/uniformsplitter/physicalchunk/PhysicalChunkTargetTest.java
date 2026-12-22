@@ -20,7 +20,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterAdapterUtils;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
@@ -232,31 +232,32 @@ public class PhysicalChunkTargetTest {
                 null, JdbcSchemaReference.builder().setDbName("db").build(), ImmutableList.of("T")))
         .isEmpty();
 
-    assertThat(UniformSplitterDBAdapter.getColumnRangePartitionColumns(columnRangeSpec, null))
+    assertThat(UniformSplitterAdapterUtils.getColumnRangePartitionColumns(columnRangeSpec, null))
         .containsExactly("ID");
     assertThat(
-            UniformSplitterDBAdapter.getColumnRangePartitionColumns(columnRangeSpec, columnRange))
+            UniformSplitterAdapterUtils.getColumnRangePartitionColumns(
+                columnRangeSpec, columnRange))
         .containsExactly("ID");
     assertThrows(
         IllegalArgumentException.class,
         () ->
-            UniformSplitterDBAdapter.getColumnRangePartitionColumns(
+            UniformSplitterAdapterUtils.getColumnRangePartitionColumns(
                 columnRangeSpec, physicalChunkRange));
     assertThrows(
         UnsupportedOperationException.class,
         () ->
-            UniformSplitterDBAdapter.getColumnRangePartitionColumns(
+            UniformSplitterAdapterUtils.getColumnRangePartitionColumns(
                 physicalChunkSpec, physicalChunkRange));
 
-    assertThat(UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(columnRangeSpec, idCol))
+    assertThat(UniformSplitterAdapterUtils.requireColumnRangeBoundaryColumn(columnRangeSpec, idCol))
         .isEqualTo(idCol);
     assertThrows(
         IllegalArgumentException.class,
-        () -> UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(columnRangeSpec, metadata));
+        () -> UniformSplitterAdapterUtils.requireColumnRangeBoundaryColumn(columnRangeSpec, null));
     assertThrows(
         UnsupportedOperationException.class,
         () ->
-            UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(physicalChunkSpec, metadata));
+            UniformSplitterAdapterUtils.requireColumnRangeBoundaryColumn(physicalChunkSpec, null));
 
     assertThrows(
         IllegalArgumentException.class,

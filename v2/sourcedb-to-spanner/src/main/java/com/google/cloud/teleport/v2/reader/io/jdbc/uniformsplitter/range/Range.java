@@ -109,41 +109,6 @@ public abstract class Range implements Serializable, Comparable<Range> {
   }
 
   /**
-   * Creates a non-splittable planned range covering bounds {@code [start, end)} of type {@code
-   * valueClass}. A {@code null} start or end means the range is open on that side. Planned ranges
-   * are produced directly by a strategy's planner and are never counted, split, or merged.
-   *
-   * @param tableIdentifier table of the range.
-   * @param valueClass class of the range bounds.
-   * @param start lower bound (inclusive), or null if open on the left.
-   * @param end upper bound (exclusive), or null if open on the right.
-   * @param index position of the range within the table, used to keep ranges in order when sorted.
-   * @return planned range.
-   */
-  public static <T extends Serializable> Range forPlannedRange(
-      TableIdentifier tableIdentifier,
-      Class<T> valueClass,
-      @Nullable T start,
-      @Nullable T end,
-      long index) {
-    Preconditions.checkArgument(index >= 0, "Range index must not be negative: %s", index);
-    Boundary<T> boundary =
-        Boundary.<T>builder()
-            .setTableIdentifier(tableIdentifier)
-            .setPartitionColumn(PartitionColumn.plannedRangeColumn(valueClass))
-            .setStart(start)
-            .setEnd(end)
-            .setSplitIndex(String.format("%019d", index))
-            .setBoundarySplitter(nonSplittableSplitter())
-            .build();
-    return Range.builder()
-        .setBoundary(boundary)
-        .setIsFirst(start == null)
-        .setIsLast(end == null)
-        .build();
-  }
-
-  /**
    * Creates a physical chunk range: the rows whose physical address is in {@code [start, end)}. A
    * {@code null} start or end means the range is open on that side. Physical chunk ranges are
    * planned once from the table's layout; they are never counted, split or merged.
@@ -156,33 +121,41 @@ public abstract class Range implements Serializable, Comparable<Range> {
    */
   public static Range forPhysicalChunk(
       TableIdentifier tableIdentifier, @Nullable String start, @Nullable String end, long index) {
-    return forPlannedRange(tableIdentifier, String.class, start, end, index);
+    Preconditions.checkArgument(index >= 0, "Chunk index must not be negative: %s", index);
+    Boundary<String> boundary =
+        Boundary.<String>builder()
+            .setTableIdentifier(tableIdentifier)
+            .setPartitionColumn(PartitionColumn.physicalChunkColumn())
+            .setStart(start)
+            .setEnd(end)
+            .setSplitIndex(String.format("%019d", index))
+            .setBoundarySplitter(NonSplittableBoundarySplitter.INSTANCE)
+            .build();
+    return Range.builder()
+        .setBoundary(boundary)
+        .setIsFirst(start == null)
+        .setIsLast(end == null)
+        .build();
   }
 
   /**
-   * @return true if this is a non-splittable planned range created by {@link #forPlannedRange} or
-   *     {@link #forPhysicalChunk}.
+   * @return true if this is a physical chunk range created by {@link #forPhysicalChunk}.
    */
-  public boolean isPlannedRange() {
-    return boundary().partitionColumn().isPlannedRangeColumn();
-  }
-
-  @SuppressWarnings("unchecked")
-  private static <T extends Serializable> BoundarySplitter<T> nonSplittableSplitter() {
-    return (BoundarySplitter<T>) NonSplittableBoundarySplitter.INSTANCE;
+  public boolean isPhysicalChunk() {
+    return boundary().partitionColumn().isPhysicalChunkColumn();
   }
 
   /**
-   * Splitter for non-splittable planned ranges. Returns the start so {@link Boundary#isSplittable}
-   * is always false.
+   * Splitter for physical chunk ranges. Returns the start so {@link Boundary#isSplittable} is
+   * always false.
    */
-  private enum NonSplittableBoundarySplitter implements BoundarySplitter<Serializable> {
+  private enum NonSplittableBoundarySplitter implements BoundarySplitter<String> {
     INSTANCE;
 
     @Override
-    public Serializable getSplitPoint(
-        Serializable start,
-        Serializable end,
+    public String getSplitPoint(
+        String start,
+        String end,
         @Nullable PartitionColumn partitionColumn,
         @Nullable BoundaryTypeMapper boundaryTypeMapper,
         @Nullable ProcessContext processContext) {

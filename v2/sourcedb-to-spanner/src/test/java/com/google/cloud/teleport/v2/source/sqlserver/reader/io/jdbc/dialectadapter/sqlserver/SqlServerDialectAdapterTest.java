@@ -302,10 +302,8 @@ public class SqlServerDialectAdapterTest {
             .setSplitMetadata(metadata)
             .build();
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
-    assertThrows(
-        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(table1Spec, metadata));
+        UnsupportedOperationException.class, () -> adapter.getBoundaryQuery(physicalSpec, null));
+    assertThrows(IllegalArgumentException.class, () -> adapter.getBoundaryQuery(table1Spec, null));
   }
 
   @Test

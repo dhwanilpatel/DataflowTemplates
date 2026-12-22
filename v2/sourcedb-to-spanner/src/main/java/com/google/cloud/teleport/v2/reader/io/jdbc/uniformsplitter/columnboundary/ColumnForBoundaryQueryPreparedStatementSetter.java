@@ -16,7 +16,6 @@
 package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.columnboundary;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
@@ -63,7 +62,7 @@ public class ColumnForBoundaryQueryPreparedStatementSetter
    * @param element details of the column for which boundary is to be found.
    * @param preparedStatement the prepared statement.
    * @throws Exception coming form jdbc. Since this is in run-time, beam will retry the exception.
-   * @see UniformSplitterDBAdapter#getBoundaryQuery(TableSplitSpecification, BoundaryTarget)
+   * @see UniformSplitterDBAdapter#getBoundaryQuery(TableSplitSpecification, PartitionColumn)
    */
   @Override
   public void setParameters(

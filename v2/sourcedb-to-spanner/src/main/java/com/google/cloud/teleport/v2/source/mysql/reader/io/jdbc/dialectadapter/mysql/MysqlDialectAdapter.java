@@ -27,9 +27,8 @@ import com.google.cloud.teleport.v2.reader.io.exception.SchemaDiscoveryException
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.rowmapper.JdbcSourceRowMapper;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterAdapterUtils;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryQuery;
-import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundaryTarget;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
@@ -748,7 +747,7 @@ public final class MysqlDialectAdapter implements DialectAdapter {
   public String getReadQuery(
       TableSplitSpecification tableSplitSpecification, @Nullable Range range) {
     ImmutableList<String> partitionColumns =
-        UniformSplitterDBAdapter.getColumnRangePartitionColumns(tableSplitSpecification, range);
+        UniformSplitterAdapterUtils.getColumnRangePartitionColumns(tableSplitSpecification, range);
     return addWhereClause(
         "select * from " + tableSplitSpecification.tableIdentifier().tableName(), partitionColumns);
   }
@@ -775,15 +774,16 @@ public final class MysqlDialectAdapter implements DialectAdapter {
    * context of a parent range.
    *
    * @param tableSplitSpecification split specification for the table to read.
-   * @param target boundary target (a {@link PartitionColumn} for column-range splitting).
+   * @param partitionColumn target partition column for column-range splitting.
    */
   @Override
   public BoundaryQuery getBoundaryQuery(
-      TableSplitSpecification tableSplitSpecification, BoundaryTarget target) {
+      TableSplitSpecification tableSplitSpecification, @Nullable PartitionColumn partitionColumn) {
     PartitionColumn targetColumn =
-        UniformSplitterDBAdapter.requireColumnRangeBoundaryTarget(tableSplitSpecification, target);
+        UniformSplitterAdapterUtils.requireColumnRangeBoundaryColumn(
+            tableSplitSpecification, partitionColumn);
     ImmutableList<String> partitionColumns =
-        UniformSplitterDBAdapter.getColumnRangePartitionColumns(tableSplitSpecification, null);
+        UniformSplitterAdapterUtils.getColumnRangePartitionColumns(tableSplitSpecification, null);
     String tableName = tableSplitSpecification.tableIdentifier().tableName();
     String colName = targetColumn.columnName();
     if (customBoundaryQueryColumnKeys.contains(new ColumnKey(tableName, colName))) {

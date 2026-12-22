@@ -778,10 +778,9 @@ public class PostgreSQLDialectAdapterTest {
             .setSplitMetadata(metadata)
             .build();
     assertThrows(
-        UnsupportedOperationException.class,
-        () -> adapter.getBoundaryQuery(physicalSpec, metadata));
+        UnsupportedOperationException.class, () -> adapter.getBoundaryQuery(physicalSpec, null));
     assertThrows(
-        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(withColsSpec, metadata));
+        IllegalArgumentException.class, () -> adapter.getBoundaryQuery(withColsSpec, null));
   }
 
   @Test
