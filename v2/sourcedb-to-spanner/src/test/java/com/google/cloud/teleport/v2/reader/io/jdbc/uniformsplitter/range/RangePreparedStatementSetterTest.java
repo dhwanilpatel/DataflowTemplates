@@ -264,7 +264,7 @@ public class RangePreparedStatementSetterTest {
             .setTableIdentifier(
                 TableIdentifier.builder()
                     .setDataSourceId("b1a1ec3b-195d-4755-b04b-02bc64dc4458")
-                    .setTableName("testTable")
+                    .setTableName("test_table_range_setter")
                     .build())
             .setPartitionColumns(
                 ImmutableList.of(
@@ -300,7 +300,7 @@ public class RangePreparedStatementSetterTest {
             .build();
     String readQuery =
         new MysqlDialectAdapter(MySqlVersion.DEFAULT)
-            .getReadQuery("test_table_range_setter", partitionCols);
+            .getReadQuery(tableSplitSpecification, singleColNonLastRange);
     PreparedStatement readStmtSingleColNonLast = connection.prepareStatement(readQuery);
     rangePreparedStatementSetter.setParameters(singleColNonLastRange, readStmtSingleColNonLast);
     ImmutableList.Builder<String> readSingleColNonLastRangedataPointsBuilder =

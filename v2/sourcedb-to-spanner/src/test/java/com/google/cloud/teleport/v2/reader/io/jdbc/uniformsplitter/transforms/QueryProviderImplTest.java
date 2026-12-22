@@ -17,9 +17,6 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.transforms;
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -35,7 +32,6 @@ import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSp
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -50,9 +46,7 @@ public class QueryProviderImplTest {
             .build();
     String query = "SELECT * FROM knownTable";
 
-    UniformSplitterDBAdapter mockAdapter =
-        mock(UniformSplitterDBAdapter.class, Mockito.CALLS_REAL_METHODS);
-    doReturn(query).when(mockAdapter).getReadQuery(eq("knownTable"), any());
+    UniformSplitterDBAdapter mockAdapter = mock(UniformSplitterDBAdapter.class);
 
     TableSplitSpecification spec =
         TableSplitSpecification.builder()
@@ -83,6 +77,8 @@ public class QueryProviderImplTest {
             .setEnd(25)
             .setIsLast(false)
             .build();
+
+    when(mockAdapter.getReadQuery(spec, knownTableRange)).thenReturn(query);
 
     assertThat(queryProvider.getQuery(knownTableRange)).isEqualTo(query);
   }

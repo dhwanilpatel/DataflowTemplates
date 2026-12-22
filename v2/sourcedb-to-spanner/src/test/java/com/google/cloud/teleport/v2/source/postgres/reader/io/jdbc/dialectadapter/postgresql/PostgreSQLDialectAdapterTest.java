@@ -29,7 +29,12 @@ import com.google.cloud.teleport.v2.reader.io.exception.RetriableSchemaDiscovery
 import com.google.cloud.teleport.v2.reader.io.exception.SchemaDiscoveryException;
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.ResourceUtils;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.cloud.teleport.v2.reader.io.schema.SourceColumnIndexInfo;
 import com.google.cloud.teleport.v2.source.postgres.reader.io.jdbc.dialectadapter.postgresql.PostgreSQLDialectAdapter.PostgreSQLVersion;
 import com.google.cloud.teleport.v2.spanner.migrations.schema.SourceColumnType;
@@ -570,7 +575,9 @@ public class PostgreSQLDialectAdapterTest {
                 + "(SELECT col_uuid FROM filtered_uuid ORDER BY col_uuid DESC NULLS LAST LIMIT 1)");
 
     // 4. Assert that getReadQuery generates the correct query for UUID column
-    assertThat(adapter.getReadQuery("my_schema.table1", ImmutableList.of("col_uuid")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("my_schema.table1", ImmutableList.of("col_uuid")), null))
         .isEqualTo(
             "SELECT * FROM my_schema.table1 WHERE ((? = FALSE) OR (col_uuid >= ? AND (col_uuid < ? OR (? = TRUE AND col_uuid = ?))))");
 
@@ -652,7 +659,9 @@ public class PostgreSQLDialectAdapterTest {
                 + "(SELECT col_bit FROM filtered_uuid ORDER BY col_bit DESC NULLS LAST LIMIT 1)");
 
     // 4. Assert that getReadQuery generates the correct query for BIT column
-    assertThat(adapter.getReadQuery("my_schema.table1", ImmutableList.of("col_bit")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("my_schema.table1", ImmutableList.of("col_bit")), null))
         .isEqualTo(
             "SELECT * FROM my_schema.table1 WHERE ((? = FALSE) OR (col_bit >= ? AND (col_bit < ? OR (? = TRUE AND col_bit = ?))))");
 
@@ -784,15 +793,56 @@ public class PostgreSQLDialectAdapterTest {
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
   }
 
+  private static TableSplitSpecification columnRangeSpec(
+      String tableName, ImmutableList<String> columnNames) {
+    ImmutableList<PartitionColumn> columns =
+        columnNames.stream()
+            .map(
+                col ->
+                    PartitionColumn.builder()
+                        .setColumnName(col)
+                        .setColumnClass(Long.class)
+                        .setColumnTypeName("bigint")
+                        .build())
+            .collect(ImmutableList.toImmutableList());
+    return TableSplitSpecification.builder()
+        .setTableIdentifier(
+            TableIdentifier.builder().setDataSourceId("ds").setTableName(tableName).build())
+        .setPartitionColumns(columns)
+        .setApproxRowCount(100L)
+        .build();
+  }
+
   @Test
   public void testReadQuery() {
-    assertThat(adapter.getReadQuery("my_schema.table1", ImmutableList.of()))
+    assertThat(adapter.getReadQuery(columnRangeSpec("my_schema.table1", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM my_schema.table1");
-    assertThat(adapter.getReadQuery("my_schema.table1", ImmutableList.of("col1", "col2")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("my_schema.table1", ImmutableList.of("col1", "col2")), null))
         .isEqualTo(
             "SELECT * FROM my_schema.table1 "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
+
+    TableSplitSpecification physicalSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(
+                TableIdentifier.builder()
+                    .setDataSourceId("ds")
+                    .setTableName("my_schema.table1")
+                    .build())
+            .setApproxRowCount(100L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(
+                PhysicalChunkMetadata.create(
+                    PhysicalChunkTable.builder()
+                        .setOwner("my_schema")
+                        .setTableName("table1")
+                        .build()))
+            .build();
+    assertThrows(
+        UnsupportedOperationException.class, () -> adapter.getReadQuery(physicalSpec, null));
   }
 
   @Test
@@ -813,10 +863,12 @@ public class PostgreSQLDialectAdapterTest {
 
     adapter.discoverTableSchema(mockDataSource, sourceSchemaReference, tables);
 
-    assertThat(adapter.getReadQuery("public.table1", ImmutableList.of()))
+    assertThat(adapter.getReadQuery(columnRangeSpec("public.table1", ImmutableList.of()), null))
         .isEqualTo("SELECT \"id\", \"amount\"::numeric AS \"amount\" FROM public.table1");
 
-    assertThat(adapter.getReadQuery("public.table1", ImmutableList.of("id", "amount")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("public.table1", ImmutableList.of("id", "amount")), null))
         .isEqualTo(
             "SELECT \"id\", \"amount\"::numeric AS \"amount\" FROM public.table1 "
                 + "WHERE ((? = FALSE) OR (id >= ? AND (id < ? OR (? = TRUE AND id = ?)))) "
@@ -826,40 +878,54 @@ public class PostgreSQLDialectAdapterTest {
   @Test
   public void testReadQueryForParentTable() throws Exception {
     populateParentTableCache("my_parent_table");
-    assertThat(adapter.getReadQuery("my_parent_table", ImmutableList.of()))
+    assertThat(adapter.getReadQuery(columnRangeSpec("my_parent_table", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM ONLY my_parent_table");
-    assertThat(adapter.getReadQuery("my_parent_table", ImmutableList.of("col1", "col2")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("my_parent_table", ImmutableList.of("col1", "col2")), null))
         .isEqualTo(
             "SELECT * FROM ONLY my_parent_table "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
 
     // Test that the adapter correctly matches quoted identifiers passed from JdbcIoWrapper
-    assertThat(adapter.getReadQuery("\"my_parent_table\"", ImmutableList.of()))
+    assertThat(
+            adapter.getReadQuery(columnRangeSpec("\"my_parent_table\"", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM ONLY \"my_parent_table\"");
-    assertThat(adapter.getReadQuery("\"my_parent_table\"", ImmutableList.of("col1", "col2")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("\"my_parent_table\"", ImmutableList.of("col1", "col2")), null))
         .isEqualTo(
             "SELECT * FROM ONLY \"my_parent_table\" "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
 
     // Test that the adapter correctly matches schema-qualified quoted identifiers
-    assertThat(adapter.getReadQuery("\"public\".\"my_parent_table\"", ImmutableList.of()))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("\"public\".\"my_parent_table\"", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM ONLY \"public\".\"my_parent_table\"");
     assertThat(
             adapter.getReadQuery(
-                "\"public\".\"my_parent_table\"", ImmutableList.of("col1", "col2")))
+                columnRangeSpec("\"public\".\"my_parent_table\"", ImmutableList.of("col1", "col2")),
+                null))
         .isEqualTo(
             "SELECT * FROM ONLY \"public\".\"my_parent_table\" "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "
                 + "AND ((? = FALSE) OR (col2 >= ? AND (col2 < ? OR (? = TRUE AND col2 = ?))))");
-    assertThat(adapter.getReadQuery("public.\"my_parent_table\"", ImmutableList.of()))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("public.\"my_parent_table\"", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM ONLY public.\"my_parent_table\"");
 
     // Test that the adapter correctly matches schema-qualified unquoted identifiers
-    assertThat(adapter.getReadQuery("public.my_parent_table", ImmutableList.of()))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("public.my_parent_table", ImmutableList.of()), null))
         .isEqualTo("SELECT * FROM ONLY public.my_parent_table");
-    assertThat(adapter.getReadQuery("public.my_parent_table", ImmutableList.of("col1", "col2")))
+    assertThat(
+            adapter.getReadQuery(
+                columnRangeSpec("public.my_parent_table", ImmutableList.of("col1", "col2")), null))
         .isEqualTo(
             "SELECT * FROM ONLY public.my_parent_table "
                 + "WHERE ((? = FALSE) OR (col1 >= ? AND (col1 < ? OR (? = TRUE AND col1 = ?)))) "

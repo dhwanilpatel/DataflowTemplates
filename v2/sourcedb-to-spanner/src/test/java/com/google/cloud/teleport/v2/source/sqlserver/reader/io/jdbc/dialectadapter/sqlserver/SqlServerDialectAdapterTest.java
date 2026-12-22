@@ -25,6 +25,12 @@ import static org.mockito.Mockito.when;
 
 import com.google.cloud.teleport.v2.reader.io.exception.SchemaDiscoveryException;
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkMetadata;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchunk.PhysicalChunkTable;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.SplitStrategy;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableIdentifier;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.TableSplitSpecification;
 import com.google.cloud.teleport.v2.reader.io.schema.SourceColumnIndexInfo;
 import com.google.cloud.teleport.v2.reader.io.schema.SourceColumnIndexInfo.IndexType;
 import com.google.cloud.teleport.v2.spanner.migrations.schema.SourceColumnType;
@@ -263,8 +269,40 @@ public class SqlServerDialectAdapterTest {
 
   @Test
   public void testGetReadAndCountQueries() {
-    assertEquals("SELECT * FROM table1", adapter.getReadQuery("table1", ImmutableList.of()));
-    assertThat(adapter.getReadQuery("table1", ImmutableList.of("id"))).contains("WHERE");
+    TableIdentifier tableId =
+        TableIdentifier.builder().setDataSourceId("ds").setTableName("table1").build();
+    TableSplitSpecification emptyColsSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setPartitionColumns(ImmutableList.of())
+            .setApproxRowCount(100L)
+            .build();
+    TableSplitSpecification withIdSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setPartitionColumns(
+                ImmutableList.of(
+                    PartitionColumn.builder()
+                        .setColumnName("id")
+                        .setColumnClass(Long.class)
+                        .setColumnTypeName("bigint")
+                        .build()))
+            .setApproxRowCount(100L)
+            .build();
+    assertEquals("SELECT * FROM table1", adapter.getReadQuery(emptyColsSpec, null));
+    assertThat(adapter.getReadQuery(withIdSpec, null)).contains("WHERE");
+
+    TableSplitSpecification physicalSpec =
+        TableSplitSpecification.builder()
+            .setTableIdentifier(tableId)
+            .setApproxRowCount(100L)
+            .setSplitStrategy(SplitStrategy.PHYSICAL_CHUNK)
+            .setSplitMetadata(
+                PhysicalChunkMetadata.create(
+                    PhysicalChunkTable.builder().setOwner("dbo").setTableName("table1").build()))
+            .build();
+    assertThrows(
+        UnsupportedOperationException.class, () -> adapter.getReadQuery(physicalSpec, null));
 
     assertEquals(
         "SELECT COUNT(*) FROM table1", adapter.getCountQuery("table1", ImmutableList.of(), 1000L));

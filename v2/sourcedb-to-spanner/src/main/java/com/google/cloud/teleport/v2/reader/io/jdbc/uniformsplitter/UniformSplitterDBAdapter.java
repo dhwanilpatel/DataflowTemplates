@@ -39,13 +39,18 @@ import javax.annotation.Nullable;
 public interface UniformSplitterDBAdapter extends Serializable {
 
   /**
-   * Get query for the prepared statement to read columns within a range.
+   * Returns the SQL query to read a single {@link Range} according to the table's {@link
+   * TableSplitSpecification#splitStrategy()}.
    *
-   * @param tableName name of the table to read
-   * @param partitionColumns partition columns.
-   * @return Query Statement.
+   * <p>Implementations must support {@link SplitStrategy#COLUMN_RANGE} and throw {@link
+   * UnsupportedOperationException} for strategies they do not support.
+   *
+   * @param tableSplitSpecification split specification for the range's table.
+   * @param range range to read, or {@code null} when the strategy does not depend on individual
+   *     range bounds (such as {@link SplitStrategy#COLUMN_RANGE}).
+   * @return SQL read query for {@code range}.
    */
-  String getReadQuery(String tableName, ImmutableList<String> partitionColumns);
+  String getReadQuery(TableSplitSpecification tableSplitSpecification, @Nullable Range range);
 
   /**
    * Get query for the prepared statement to count a given range.
@@ -114,35 +119,29 @@ public interface UniformSplitterDBAdapter extends Serializable {
   }
 
   /**
-   * Returns the SQL query to read a single {@link Range} according to the table's {@link
-   * TableSplitSpecification#splitStrategy()}.
-   *
-   * <p>The default handles {@link SplitStrategy#COLUMN_RANGE} by delegating to {@link
-   * #getReadQuery(String, ImmutableList)} and throws {@link UnsupportedOperationException} for
-   * other strategies. Dialects supporting additional strategies should override this method and
-   * delegate {@link SplitStrategy#COLUMN_RANGE} to {@code super}.
-   *
-   * @param tableSplitSpecification split specification for the range's table.
-   * @param range range to read.
-   * @return SQL read query for {@code range}.
+   * Validates that {@code tableSplitSpecification} uses {@link SplitStrategy#COLUMN_RANGE} (and
+   * that {@code range}, if provided, is not a physical chunk) and returns its partition column
+   * names. Shared helper for dialect implementations of {@link
+   * #getReadQuery(TableSplitSpecification, Range)}.
    */
-  default String getReadQuery(TableSplitSpecification tableSplitSpecification, Range range) {
-    if (tableSplitSpecification.splitStrategy() == SplitStrategy.COLUMN_RANGE) {
+  static ImmutableList<String> getColumnRangePartitionColumns(
+      TableSplitSpecification tableSplitSpecification, @Nullable Range range) {
+    if (tableSplitSpecification.splitStrategy() != SplitStrategy.COLUMN_RANGE) {
+      throw new UnsupportedOperationException(
+          "Split strategy "
+              + tableSplitSpecification.splitStrategy()
+              + " is not supported by this dialect");
+    }
+    if (range != null) {
       Preconditions.checkArgument(
           !range.isPhysicalChunk(),
           "Got physical chunk range %s for column-range table %s",
           range,
           tableSplitSpecification.tableIdentifier());
-      return getReadQuery(
-          tableSplitSpecification.tableIdentifier().tableName(),
-          tableSplitSpecification.partitionColumns().stream()
-              .map(PartitionColumn::columnName)
-              .collect(ImmutableList.toImmutableList()));
     }
-    throw new UnsupportedOperationException(
-        "Split strategy "
-            + tableSplitSpecification.splitStrategy()
-            + " is not supported by this dialect");
+    return tableSplitSpecification.partitionColumns().stream()
+        .map(PartitionColumn::columnName)
+        .collect(ImmutableList.toImmutableList());
   }
 
   /**

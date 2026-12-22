@@ -17,10 +17,10 @@ package com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.physicalchun
 
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
-import static org.mockito.Mockito.doReturn;
 
 import com.google.cloud.teleport.v2.reader.io.jdbc.JdbcSchemaReference;
 import com.google.cloud.teleport.v2.reader.io.jdbc.dialectadapter.DialectAdapter;
+import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.UniformSplitterDBAdapter;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.BoundarySplitterFactory;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.PartitionColumn;
 import com.google.cloud.teleport.v2.reader.io.jdbc.uniformsplitter.range.Range;
@@ -212,17 +212,21 @@ public class PhysicalChunkTargetTest {
                 null, JdbcSchemaReference.builder().setDbName("db").build(), ImmutableList.of("T")))
         .isEmpty();
 
-    doReturn("SELECT * FROM \"T\" WHERE ...")
-        .when(adapter)
-        .getReadQuery("\"T\"", ImmutableList.of("ID"));
-    assertThat(adapter.getReadQuery(columnRangeSpec, columnRange))
-        .isEqualTo("SELECT * FROM \"T\" WHERE ...");
+    assertThat(UniformSplitterDBAdapter.getColumnRangePartitionColumns(columnRangeSpec, null))
+        .containsExactly("ID");
+    assertThat(
+            UniformSplitterDBAdapter.getColumnRangePartitionColumns(columnRangeSpec, columnRange))
+        .containsExactly("ID");
     assertThrows(
         IllegalArgumentException.class,
-        () -> adapter.getReadQuery(columnRangeSpec, physicalChunkRange));
+        () ->
+            UniformSplitterDBAdapter.getColumnRangePartitionColumns(
+                columnRangeSpec, physicalChunkRange));
     assertThrows(
         UnsupportedOperationException.class,
-        () -> adapter.getReadQuery(physicalChunkSpec, physicalChunkRange));
+        () ->
+            UniformSplitterDBAdapter.getColumnRangePartitionColumns(
+                physicalChunkSpec, physicalChunkRange));
 
     assertThrows(
         IllegalArgumentException.class,
